@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
@@ -34,45 +34,32 @@ class PresetArch(Enum):
 
 @dataclass
 class Sampling:
-    sampler: Optional[str] = None
-    scheduler: Optional[str] = None
-    step: Optional[int] = None
-    cfg: Optional[float] = None
-    width: Optional[int] = None
-    height: Optional[int] = None
-    batch_size: Optional[int] = None
-    dcfg: Optional[float] = None
-    shift: Optional[float] = None
+    sampler: str
+    scheduler: str
+    step: int
+    cfg: float
+    width: int
+    height: int
+    batch_size: Optional[int] = 1
+    dcfg: Optional[float] = 1.0
+    shift: Optional[float] = 1.0
 
 
 @dataclass
 class Preset:
     name: str
     arch: str
-    t2i: Sampling = field(default_factory=Sampling)
-    hr: Sampling = field(default_factory=Sampling)
-    i2i: Sampling = field(default_factory=Sampling)
-    distill: Optional[bool] = None
-    shift: Optional[bool] = None
-    fps: int = 0
+    t2i: Sampling
+    hr: Sampling
+    i2i: Sampling
+    distill: Optional[bool] = False
+    shift: Optional[bool] = False
+    fps: Optional[int] = 0
 
     def __post_init__(self):
-        for name in ("t2i", "hr", "i2i"):
-            value = getattr(self, name)
-            if isinstance(value, dict):
-                setattr(self, name, Sampling(**value))
-
-
-def use_distill(preset: "Preset", default: "Preset") -> bool:
-    return bool(preset.distill if preset.distill is not None else default.distill)
-
-
-def use_shift(preset: "Preset", default: "Preset") -> bool:
-    return bool(preset.shift if preset.shift is not None else default.shift)
-
-
-def is_video(preset: "Preset", default: "Preset") -> int:
-    return int(preset.fps or default.fps or 1)
+        for field in ("t2i", "hr", "i2i"):
+            if isinstance(value := getattr(self, field), dict):
+                setattr(self, field, Sampling(**value))
 
 
 def load_presets(disabled: set[str]) -> tuple[dict[str, "Preset"], dict[str, "Preset"]]:
@@ -84,6 +71,13 @@ def load_presets(disabled: set[str]) -> tuple[dict[str, "Preset"], dict[str, "Pr
 
     assert len(builtin_presets) == len(PresetArch)
     assert {p["arch"] for p in builtin_presets} == set(PresetArch.choices())
+
+    overrides = os.path.join(presets_dir, "overrides.json")
+    if os.path.isfile(overrides):
+        with open(overrides, encoding="utf8") as f:
+            overrides_presets: dict[str, dict] = json.load(f)
+        assert all(arch in PresetArch.choices() and value["arch"] == arch for arch, value in overrides_presets.items())
+        builtin_presets = [overrides_presets.get(p["arch"], p) for p in builtin_presets]
 
     all_presets: dict[str, "Preset"] = dict()
     _loaded: set[str] = set()
@@ -110,7 +104,7 @@ def load_presets(disabled: set[str]) -> tuple[dict[str, "Preset"], dict[str, "Pr
     for path in os.listdir(presets_dir):
         if not path.endswith(".json"):
             continue
-        if path == "builtin.json":
+        if path in ("builtin.json", "overrides.json"):
             continue
 
         with open(os.path.join(presets_dir, path), "r") as f:
@@ -124,5 +118,5 @@ def load_presets(disabled: set[str]) -> tuple[dict[str, "Preset"], dict[str, "Pr
             except Exception as e:
                 logger.error(e)
 
-    logger.info(f"Loaded {len(all_presets)} Presets")
+    logger.info(f"Loaded {len(all_presets)} UI Presets")
     return defaults, all_presets

@@ -19,7 +19,7 @@ from modules import (
     shared_items,
     ui_common,
 )
-from modules_forge.presets import Preset, is_video, load_presets, use_distill, use_shift
+from modules_forge.presets import Preset, Sampling, load_presets
 
 logger = logging.getLogger("ui_models")
 setup_logger(logger)
@@ -307,25 +307,22 @@ def _load_presets(ui_checkpoint: str, ui_vae: list[str], ui_forge_unet_dtype: st
     refresh_model_loading_parameters()
 
 
-def _parse_value(preset: "Preset", default: "Preset", *, s: str, k: str):
-    v1, v2 = getattr(getattr(preset, s), k), getattr(getattr(default, s), k)
-    v: int | float = v1 if v1 is not None else v2
-    return gr.skip() if v is None or v <= 0 else gr.update(value=v)
+def _parse_value(val: int | float):
+    return gr.update(value=val) if val > 0 else gr.skip()
 
 
-def _parse_cfg2(preset: "Preset", default: "Preset", *, s: str):
-    if use_distill(preset, default):
-        args = {"visible": True, "label": "Distilled CFG Scale"}
-        v1, v2 = getattr(preset, s).dcfg, getattr(default, s).dcfg
-    elif use_shift(preset, default):
-        args = {"visible": True, "label": "Shift"}
-        v1, v2 = getattr(preset, s).shift, getattr(default, s).shift
-    else:
-        return gr.update(visible=False)
+def _parse_cfg2(preset: Preset):
+    is_flux = preset.arch in ["flux"]
+    label = "Distilled CFG Scale" if is_flux else "Shift"
+    vis = preset.distill if is_flux else preset.shift
+    attr = "dcfg" if is_flux else "shift"
 
-    v: float = v1 if v1 is not None else v2
-    val = {} if v is None or v <= 0 else {"value": v}
-    return gr.update(**val, **args)
+    def update(cfg: Sampling):
+        value = getattr(cfg, attr)
+        kwargs = {"value": value} if value > 0 else {}
+        return gr.update(**kwargs, label=label, visible=vis)
+
+    return [update(cfg) for cfg in (preset.t2i, preset.hr, preset.i2i)]
 
 
 def on_preset_change(preset_name: str):
@@ -341,13 +338,13 @@ def on_preset_change(preset_name: str):
     modules = models.get("modules", [])
     dtype = models.get("dtype", "Automatic")
 
-    if (fps := is_video(preset, default)) > 1:
-        batch_args_t2i = {"minimum": 1, "maximum": fps * 15 + 1, "step": fps, "label": "Frames", "value": preset.t2i.batch_size or default.t2i.batch_size or 1}
+    if (fps := (preset.fps or default.fps)) > 1:
+        batch_args_t2i = {"minimum": 1, "maximum": fps * 15 + 1, "step": fps, "label": "Frames", "value": preset.t2i.batch_size}
     else:
-        batch_args_t2i = {"minimum": 1, "maximum": 8, "step": 1, "label": "Batch Size", "value": preset.t2i.batch_size or default.t2i.batch_size or 1}
+        batch_args_t2i = {"minimum": 1, "maximum": 8, "step": 1, "label": "Batch Size", "value": preset.t2i.batch_size}
 
     batch_args_i2i = batch_args_t2i.copy()
-    batch_args_i2i["value"] = preset.i2i.batch_size or default.i2i.batch_size or 1
+    batch_args_i2i["value"] = preset.i2i.batch_size
 
     modules_value = [os.path.basename(m) for m in modules]
     if not shared.opts.sd_modules_dropdown_use_short:
@@ -359,27 +356,25 @@ def on_preset_change(preset_name: str):
         gr.update(value=modules_value),
         gr.update(value=dtype),
         # ui_txt2img_steps, ui_txt2img_hr_steps, ui_img2img_steps
-        _parse_value(preset, default, s="t2i", k="step"),
-        _parse_value(preset, default, s="hr", k="step"),
-        _parse_value(preset, default, s="i2i", k="step"),
+        _parse_value(preset.t2i.step),
+        _parse_value(preset.hr.step),
+        _parse_value(preset.i2i.step),
         # ui_txt2img_sampler, ui_img2img_sampler, ui_txt2img_scheduler, ui_img2img_scheduler
-        gr.update(value=preset.t2i.sampler or default.t2i.sampler),
-        gr.update(value=preset.i2i.sampler or default.i2i.sampler),
-        gr.update(value=preset.t2i.scheduler or default.t2i.scheduler),
-        gr.update(value=preset.i2i.scheduler or default.i2i.scheduler),
+        gr.update(value=preset.t2i.sampler),
+        gr.update(value=preset.i2i.sampler),
+        gr.update(value=preset.t2i.scheduler),
+        gr.update(value=preset.i2i.scheduler),
         # ui_txt2img_width, ui_img2img_width, ui_txt2img_height, ui_img2img_height
-        _parse_value(preset, default, s="t2i", k="width"),
-        _parse_value(preset, default, s="i2i", k="width"),
-        _parse_value(preset, default, s="t2i", k="height"),
-        _parse_value(preset, default, s="i2i", k="height"),
+        _parse_value(preset.t2i.width),
+        _parse_value(preset.i2i.width),
+        _parse_value(preset.t2i.height),
+        _parse_value(preset.i2i.height),
         # ui_txt2img_cfg, ui_txt2img_hr_cfg, ui_img2img_cfg
-        _parse_value(preset, default, s="t2i", k="cfg"),
-        _parse_value(preset, default, s="hr", k="cfg"),
-        _parse_value(preset, default, s="i2i", k="cfg"),
+        _parse_value(preset.t2i.cfg),
+        _parse_value(preset.hr.cfg),
+        _parse_value(preset.i2i.cfg),
         # ui_txt2img_distilled_cfg, ui_txt2img_hr_distilled_cfg, ui_img2img_distilled_cfg
-        _parse_cfg2(preset, default, s="t2i"),
-        _parse_cfg2(preset, default, s="hr"),
-        _parse_cfg2(preset, default, s="i2i"),
+        *_parse_cfg2(preset),
         # ui_txt2img_batch_size, ui_img2img_batch_size
         gr.update(**batch_args_t2i),
         gr.update(**batch_args_i2i),
