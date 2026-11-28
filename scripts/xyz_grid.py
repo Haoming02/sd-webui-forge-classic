@@ -824,6 +824,8 @@ class Script(scripts.Script):
                 return Processed(p, [], p.seed, "")
 
             pc = copy(p)
+            pc.latents_after_sampling = []   # Tenseurs propres à cette cellule XYZ
+            pc.pixels_after_sampling = []    # Images propres à cette cellule XYZ
             pc.styles = pc.styles[:]
             pc.override_settings = p.override_settings.copy()
             pc.is_xyz_pass = True
