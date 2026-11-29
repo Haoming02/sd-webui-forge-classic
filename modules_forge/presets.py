@@ -62,7 +62,7 @@ class Preset:
                 setattr(self, field, Sampling(**value))
 
 
-def load_presets(disabled: set[str]) -> tuple[dict[str, "Preset"], dict[str, "Preset"]]:
+def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Preset"], dict[str, "Preset"]]:
     builtin = os.path.join(presets_dir, "builtin.json")
     assert os.path.isfile(builtin)
 
@@ -118,5 +118,7 @@ def load_presets(disabled: set[str]) -> tuple[dict[str, "Preset"], dict[str, "Pr
             except Exception as e:
                 logger.error(e)
 
-    logger.info(f"Loaded {len(all_presets)} UI Presets")
+    if log:
+        logger.info(f"Loaded {len(all_presets)} UI Presets")
+
     return defaults, all_presets
