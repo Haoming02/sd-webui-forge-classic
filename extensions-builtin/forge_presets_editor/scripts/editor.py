@@ -6,7 +6,7 @@ from gradio.context import Context
 
 from modules.paths_internal import presets_dir
 from modules.script_callbacks import on_ui_settings
-from modules.shared import OptionInfo, cmd_opts, opts
+from modules.shared import OptionInfo, cmd_opts, config_filename, opts
 from modules.shared_items import list_samplers, list_schedulers
 from modules.ui import _STEP, refresh_symbol
 from modules.ui_common import ToolButton
@@ -242,6 +242,16 @@ def editor_ui(*args, **kwargs):
             with open(path, "w", encoding="utf8") as f:
                 json.dump(overrides, f)
 
+        if opts.forge_preset == selected:
+            opts.set("forge_preset", name)
+
+        models: dict = opts.data.get("forge_preset_models", {})
+        if selected in models:
+            models[name] = models.pop(selected)
+            opts.set("forge_preset_models", models)
+
+        opts.save(config_filename)
+
     def _del(selected: str):
         path = os.path.join(presets_dir, "user.json")
 
@@ -252,6 +262,10 @@ def editor_ui(*args, **kwargs):
 
         with open(path, "w", encoding="utf8") as f:
             json.dump(data, f)
+
+        if opts.forge_preset == selected:
+            opts.set("forge_preset", BUILTINS[0])
+            opts.save(config_filename)
 
     new_button.click(
         fn=_new,
