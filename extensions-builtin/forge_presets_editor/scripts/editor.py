@@ -1,6 +1,10 @@
+import json
+import os
+
 import gradio as gr
 from gradio.context import Context
 
+from modules.paths_internal import presets_dir
 from modules.script_callbacks import on_ui_settings
 from modules.shared import OptionInfo, cmd_opts, opts
 from modules.shared_items import list_samplers, list_schedulers
@@ -105,6 +109,63 @@ def editor_ui(*args, **kwargs):
 
     refresh_button.click(fn=_refresh, outputs=choice)
     Context.root_block.load(fn=_refresh, outputs=choice)
+
+    def _save(selected: str, arch: str, show_shift: bool, *values):
+        name: str = selected.strip()
+        current: Preset = ALL_PRESETS[name]
+        key: str = "dcfg" if arch in ["flux"] else "shift"
+        flag: str = "distill" if arch in ["flux"] else "shift"
+
+        fields = ("sampler", "scheduler", "step", "cfg", key, "width", "height")
+        types = [str, str, int, float, float, int, int] * 3
+        values = [t(v) for t, v in zip(types, values)]
+
+        groups = []
+        for i in range(len(SAMPLING)):
+            group = dict(zip(fields, values[i * 7 : i * 7 + 7]))
+            groups.append(group)
+
+        groups[0]["batch_size"] = current.t2i.batch_size
+        groups[2]["batch_size"] = current.i2i.batch_size
+
+        preset: dict = {"name": name, "arch": arch, flag: show_shift, "t2i": groups[0], "hr": groups[1], "i2i": groups[2]}
+        if current.fps:
+            preset["fps"] = current.fps
+
+        builtins = {p.name for p in DEFAULTS.values()}
+
+        if selected in builtins:
+            path = os.path.join(presets_dir, "overrides.json")
+            overrides: dict[str, dict] = {}
+
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf8") as f:
+                    overrides = json.load(f)
+
+            overrides[arch] = preset
+            data = overrides
+        else:
+            path = os.path.join(presets_dir, "user.json")
+            user: list[dict] = []
+
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf8") as f:
+                    user = json.load(f)
+
+            if (i := next((i for i, p in enumerate(user) if p["name"] == name), None)) is not None:
+                user[i] = preset
+            else:
+                user.append(preset)
+
+            data = user
+
+        with open(path, "w", encoding="utf8") as f:
+            json.dump(data, f)
+
+    save_button.click(
+        fn=_save,
+        inputs=[choice, arch, show_shift, *(item for param in params for item in param)],
+    )
 
     choice.change(
         fn=on_preset,

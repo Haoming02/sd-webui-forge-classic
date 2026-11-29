@@ -66,7 +66,7 @@ def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Pr
     builtin = os.path.join(presets_dir, "builtin.json")
     assert os.path.isfile(builtin)
 
-    with open(builtin, "r") as f:
+    with open(builtin, "r", encoding="utf8") as f:
         builtin_presets: list[dict] = json.load(f)
 
     assert len(builtin_presets) == len(PresetArch)
@@ -74,7 +74,7 @@ def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Pr
 
     overrides = os.path.join(presets_dir, "overrides.json")
     if os.path.isfile(overrides):
-        with open(overrides, encoding="utf8") as f:
+        with open(overrides, "r", encoding="utf8") as f:
             overrides_presets: dict[str, dict] = json.load(f)
         assert all(arch in PresetArch.choices() and value["arch"] == arch for arch, value in overrides_presets.items())
         builtin_presets = [overrides_presets.get(p["arch"], p) for p in builtin_presets]
@@ -107,7 +107,7 @@ def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Pr
         if path in ("builtin.json", "overrides.json"):
             continue
 
-        with open(os.path.join(presets_dir, path), "r") as f:
+        with open(os.path.join(presets_dir, path), "r", encoding="utf8") as f:
             _presets = json.load(f)
             if isinstance(_presets, dict):
                 _presets = [_presets]
