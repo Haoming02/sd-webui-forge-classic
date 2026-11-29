@@ -194,9 +194,104 @@ def configure_opts_onchange():
     startup_timer.record("opts onchange")
 
 
+class _GradioFastPropChangeMiddleware:
+    """Pure ASGI middleware that patches Gradio 4.40.0's Blocks-*.js bundle in memory
+    so user-originated `prop_change` ("value") events update `instance_map` in O(1)
+    without re-rendering the entire component tree on every keystroke or slider tick.
+    Falls back transparently to the unmodified Gradio asset if patterns don't match.
+    """
+
+    _PATCHES = (
+        # 1. Blocks.svelte: tag user-originated "value" prop_change events as `_silent`
+        (
+            'const{id:B,prop:ne,value:X}=W.detail;D([{id:B,prop:ne,value:X}])',
+            'const{id:B,prop:ne,value:X}=W.detail;D([{id:B,prop:ne,value:X,_silent:ne==="value"}])',
+        ),
+        # 2. init.ts (`update_value`): O(1) fast-path write to `instance_map[id].props.value`
+        #    when no server layout flush (`v`) is pending, skipping `layout_store.update()`
+        (
+            'function b(h){h&&(Vt.push(h),v||(v=!0,p.set(!0),requestAnimationFrame(w)))}',
+            'function b(h){if(!v&&h&&h.length===1&&h[0]&&h[0]._silent&&s[h[0].id]){const y=h[0],$=s[y.id];let E;y.value instanceof Map?E=new Map(y.value):y.value instanceof Set?E=new Set(y.value):Array.isArray(y.value)?E=[...y.value]:y.value===null?E=null:typeof y.value=="object"?E={...y.value}:E=y.value;$.props[y.prop]=E;return}h&&(Vt.push(h),v||(v=!0,p.set(!0),requestAnimationFrame(w)))}',
+        ),
+        # 3. Render.svelte: avoid allocating `o.children.filter(...)` on non-statustracker nodes
+        #    and memoize `new Gradio(...)` (`nr`) across root updates when `o.id` is unchanged
+        (
+            'l.$$.update=()=>{l.$$.dirty&1&&t(0,o.children=o.children&&o.children.filter(w=>{const b=o.type!=="statustracker";return b||g.push(w),b}),o),l.$$.dirty&1&&o.type==="form"&&(o.children?.every(w=>!w.props.visible)?t(0,o.props.visible=!1,o):t(0,o.props.visible=!0,o)),l.$$.dirty&831&&t(6,n=new nr(o.id,a,_,r,i,c,u,cu,f))}',
+            'l.$$.update=()=>{l.$$.dirty&1&&o.type==="statustracker"&&o.children&&o.children.length&&(g.push(...o.children),t(0,o.children=[],o)),l.$$.dirty&1&&o.type==="form"&&(o.children?.every(w=>!w.props.visible)?t(0,o.props.visible=!1,o):t(0,o.props.visible=!0,o)),(!n||n._fid!==o.id||(l.$$.dirty&830))&&(t(6,n=new nr(o.id,a,_,r,i,c,u,cu,f)),n._fid=o.id)}',
+        ),
+    )
+
+    def __init__(self, app):
+        self.app = app
+        self._cache = {}
+
+    def _get_patched(self, basename: str):
+        if basename in self._cache:
+            return self._cache[basename]
+
+        import hashlib
+        import gradio
+
+        assets_dir = os.path.join(os.path.dirname(gradio.__file__), "templates", "frontend", "assets")
+        file_path = os.path.join(assets_dir, basename)
+        if not os.path.isfile(file_path):
+            self._cache[basename] = None
+            return None
+
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        if not all(old in content for old, _ in self._PATCHES):
+            print(f"[Forge] Gradio fast prop_change patch skipped for {basename} (Gradio version mismatch)")
+            self._cache[basename] = None
+            return None
+
+        for old, new in self._PATCHES:
+            content = content.replace(old, new, 1)
+
+        payload = content.encode("utf-8")
+        etag = f'"{hashlib.sha256(payload).hexdigest()[:32]}"'
+        self._cache[basename] = (payload, etag)
+        print(f"[Forge] Applied Gradio O(1) prop_change patch to {basename}")
+        return self._cache[basename]
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("method") == "GET":
+            path = scope.get("path", "")
+            if "/assets/Blocks-" in path and path.endswith(".js"):
+                basename = os.path.basename(path)
+                if basename.startswith("Blocks-") and basename.endswith(".js"):
+                    patched = self._get_patched(basename)
+                    if patched is not None:
+                        from starlette.responses import Response
+
+                        payload, etag = patched
+                        req_headers = {k.lower(): v for k, v in scope.get("headers", ())}
+                        if req_headers.get(b"if-none-match", b"").decode("latin-1") == etag:
+                            resp = Response(
+                                status_code=304,
+                                headers={"ETag": etag, "X-Forge-Gradio-Patch": "fast-prop-change"},
+                            )
+                        else:
+                            resp = Response(
+                                content=payload,
+                                media_type="application/javascript",
+                                headers={
+                                    "ETag": etag,
+                                    "Cache-Control": "no-cache",
+                                    "X-Forge-Gradio-Patch": "fast-prop-change",
+                                },
+                            )
+                        await resp(scope, receive, send)
+                        return
+
+        await self.app(scope, receive, send)
+
+
 def setup_middleware(app):
     from starlette.middleware.gzip import GZipMiddleware
 
+    app.user_middleware.append(starlette.middleware.Middleware(_GradioFastPropChangeMiddleware))
     app.user_middleware.insert(0, starlette.middleware.Middleware(GZipMiddleware, minimum_size=1000))
     configure_cors_middleware(app)
     app.build_middleware_stack()  # rebuild middleware stack on-the-fly

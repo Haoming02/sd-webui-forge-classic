@@ -159,15 +159,6 @@ class Toprow:
         self.ui_styles.setup_apply_button(self.apply_styles)
 
     def hook_paste_guard(self):
+        # Handled client-side in javascript/promptField.js to avoid a Python round-trip
+        # and full Gradio tree re-render on every negative prompt keystroke.
         assert self.negative_prompt is not None and self.paste is not None
-
-        def guard(prompt: str) -> bool:
-            return gr.update(interactive=(not bool(prompt.strip())))
-
-        self.negative_prompt.change(
-            fn=guard,
-            inputs=[self.negative_prompt],
-            outputs=[self.paste],
-            show_progress=False,
-            queue=False,
-        )
