@@ -22,10 +22,12 @@ def editor_ui(*args, **kwargs):
 
     DEFAULTS: dict[str, Preset] = {}
     ALL_PRESETS: dict[str, Preset] = {}
+    BUILTINS: set[str] = {}
 
     def _refresh():
-        nonlocal DEFAULTS, ALL_PRESETS
+        nonlocal DEFAULTS, ALL_PRESETS, BUILTINS
         DEFAULTS, ALL_PRESETS = load_presets(set(cmd_opts.disable_preset), log=False)
+        BUILTINS = {p.name for p in DEFAULTS.values()}
         CHOICES = sorted(ALL_PRESETS) if cmd_opts.sort_preset else list(ALL_PRESETS)
         return gr.update(value=CHOICES[0], choices=CHOICES)
 
@@ -75,15 +77,16 @@ def editor_ui(*args, **kwargs):
         with gr.Row(elem_id="_internal_preset_editor_main_row"):
             choice = gr.Dropdown(label="Preset", scale=3)
             refresh_button = ToolButton(value=refresh_symbol, elem_id="preset_editor_refresh", scale=1)
-            arch = gr.Dropdown(label="Architecture", choices=ARCHITECTURES, scale=3)
+            arch = gr.Dropdown(label="Architecture", choices=ARCHITECTURES, interactive=False, scale=3)
             show_shift = gr.Checkbox(label="Display Shift Slider", scale=2)
 
         with gr.Accordion(label="Actions", open=False):
-            with gr.Row():
-                name = gr.Textbox(label="Preset Name", scale=7, lines=1, max_lines=1)
-                new_button = gr.Button("New Preset", scale=1)
-                ren_button = gr.Button("Rename Preset", scale=1)
-                del_button = gr.Button("Delete Preset", scale=1)
+            gr.Markdown('Rename: change the name of the currently selected Preset to "Preset Name" ; New: add a new Preset with "Preset Name" name and "Architecture" values')
+            with gr.Row(variant="compact", elem_id="_internal_preset_editor_actions"):
+                name = gr.Textbox(label="Preset Name", lines=1, max_lines=1)
+                ren_button = gr.Button("Rename Preset", variant="secondary")
+                new_button = gr.Button("New Preset", variant="primary")
+                new_arch = gr.Dropdown(label="Architecture", value=ARCHITECTURES[-1], choices=ARCHITECTURES)
 
         params = []
 
@@ -105,7 +108,10 @@ def editor_ui(*args, **kwargs):
             params.append(_params)
 
         gr.Markdown('Use "Reload UI" to refresh the main Preset dropdown')
-        save_button = gr.Button("Save Preset", variant="primary")
+
+        with gr.Row(elem_id="_internal_preset_editor_main_buttons"):
+            save_button = gr.Button("Save Preset", variant="primary")
+            del_button = gr.Button("Delete Preset", variant="stop")
 
     refresh_button.click(fn=_refresh, outputs=choice)
     Context.root_block.load(fn=_refresh, outputs=choice)
@@ -132,9 +138,7 @@ def editor_ui(*args, **kwargs):
         if current.fps:
             preset["fps"] = current.fps
 
-        builtins = {p.name for p in DEFAULTS.values()}
-
-        if selected in builtins:
+        if selected in BUILTINS:
             path = os.path.join(presets_dir, "overrides.json")
             overrides: dict[str, dict] = {}
 
@@ -162,6 +166,108 @@ def editor_ui(*args, **kwargs):
         with open(path, "w", encoding="utf8") as f:
             json.dump(data, f)
 
+    def _new(name: str, arch: str):
+        if not (name := name.strip()):
+            raise gr.Error("A name is required...")
+        if name in ALL_PRESETS:
+            raise gr.Error(f'Name "{name}" already exists...')
+
+        overrides: dict[str, dict] = {}
+        path = os.path.join(presets_dir, "overrides.json")
+
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf8") as f:
+                overrides = json.load(f)
+
+        preset: dict = overrides.get(arch, None)
+
+        if preset is None:
+            with open(os.path.join(presets_dir, "builtin.json"), "r", encoding="utf8") as f:
+                builtin: list[dict] = json.load(f)
+            for p in builtin:
+                if p["arch"] == arch:
+                    preset = p
+                    break
+
+        preset["name"] = name
+
+        user: list[dict] = []
+        path = os.path.join(presets_dir, "user.json")
+
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf8") as f:
+                user = json.load(f)
+
+        user.append(preset)
+
+        with open(path, "w", encoding="utf8") as f:
+            json.dump(user, f)
+
+    def _ren(selected: str, name: str):
+        if not (name := name.strip()) or name == selected:
+            raise gr.Error("A new name is required...")
+        if name in ALL_PRESETS:
+            raise gr.Error(f'Name "{name}" already exists...')
+
+        if selected not in BUILTINS:
+            with open(os.path.join(presets_dir, "user.json"), "r", encoding="utf8") as f:
+                user: list[dict] = json.load(f)
+
+            for i, p in enumerate(user):
+                if p["name"] == selected:
+                    user[i]["name"] = name
+                    break
+
+            with open(os.path.join(presets_dir, "user.json"), "w", encoding="utf8") as f:
+                json.dump(user, f)
+
+        else:
+            overrides: dict[str, dict] = {}
+            path = os.path.join(presets_dir, "overrides.json")
+
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf8") as f:
+                    overrides = json.load(f)
+
+            preset = next((p for p in overrides.values() if p["name"] == selected), None)
+
+            if preset is None:
+                with open(os.path.join(presets_dir, "builtin.json"), "r", encoding="utf8") as f:
+                    builtin: list[dict] = json.load(f)
+                preset = next(p for p in builtin if p["name"] == selected)
+
+            preset["name"] = name
+            overrides[preset["arch"]] = preset
+
+            with open(path, "w", encoding="utf8") as f:
+                json.dump(overrides, f)
+
+    def _del(selected: str):
+        path = os.path.join(presets_dir, "user.json")
+
+        with open(path, "r", encoding="utf8") as f:
+            data = json.load(f)
+
+        data = [p for p in data if p["name"] != selected]
+
+        with open(path, "w", encoding="utf8") as f:
+            json.dump(data, f)
+
+    new_button.click(
+        fn=_new,
+        inputs=[name, new_arch],
+    ).success(fn=_refresh, outputs=choice)
+
+    ren_button.click(
+        fn=_ren,
+        inputs=[choice, name],
+    ).success(fn=_refresh, outputs=choice)
+
+    del_button.click(
+        fn=_del,
+        inputs=[choice],
+    ).success(fn=_refresh, outputs=choice)
+
     save_button.click(
         fn=_save,
         inputs=[choice, arch, show_shift, *(item for param in params for item in param)],
@@ -172,6 +278,11 @@ def editor_ui(*args, **kwargs):
         inputs=[choice],
         outputs=[arch, show_shift, *(item for param in params for item in param)],
         show_progress=False,
+    ).then(
+        fn=lambda p: gr.update(interactive=p not in BUILTINS),
+        inputs=[choice],
+        outputs=[del_button],
+        show_progress=False,
     )
 
     for comp in (
@@ -180,10 +291,11 @@ def editor_ui(*args, **kwargs):
         arch,
         show_shift,
         name,
-        new_button,
         ren_button,
-        del_button,
+        new_button,
+        new_arch,
         save_button,
+        del_button,
         *(item for param in params for item in param),
     ):
         comp.do_not_save_to_config = True
