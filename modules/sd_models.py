@@ -3,6 +3,7 @@ import math
 import os.path
 import re
 import sys
+import threading
 from typing import OrderedDict
 
 import torch
@@ -20,6 +21,11 @@ model_path = os.path.abspath(os.path.join(paths.models_path, model_dir))
 
 checkpoints_list: OrderedDict[str, "CheckpointInfo"] = OrderedDict()
 checkpoint_aliases: OrderedDict[str, "CheckpointInfo"] = OrderedDict()
+
+# list_models() empties and refills the two dicts above. On page load it runs at the same time as the
+# Extra Networks page (two threads), which then read a half-filled list and showed no checkpoint cards.
+# This lock prevents that.
+checkpoints_lock = threading.RLock()
 
 
 def replace_key(d, key, new_key, value):
@@ -129,20 +135,23 @@ def checkpoint_tiles(use_short=False):
 
 
 def list_models():
-    checkpoints_list.clear()
-    checkpoint_aliases.clear()
+    # scan the disk first, then empty and refill the dicts in one go while holding the lock
     model_list: set[str] = set()
 
     for _dir in (*cmd_opts.ckpt_dirs, model_path):
         model_list.update(modelloader.load_models(model_path=_dir, ext_filter=[".ckpt", ".safetensors", ".gguf"], ext_blacklist=[".vae.ckpt", ".vae.safetensors"]))
 
-    for filename in sorted(model_list, key=shared.natural_sort_key):
-        try:
-            checkpoint_info = CheckpointInfo(filename)
-        except OSError as e:
-            errors.display(e, f"reading checkpoint {filename}")
-            continue
-        checkpoint_info.register()
+    with checkpoints_lock:
+        checkpoints_list.clear()
+        checkpoint_aliases.clear()
+
+        for filename in sorted(model_list, key=shared.natural_sort_key):
+            try:
+                checkpoint_info = CheckpointInfo(filename)
+            except OSError as e:
+                errors.display(e, f"reading checkpoint {filename}")
+                continue
+            checkpoint_info.register()
 
 
 re_strip_checksum = re.compile(r"\s*\[[^]]+]\s*$")
