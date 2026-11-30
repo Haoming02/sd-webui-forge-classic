@@ -328,8 +328,9 @@ def apply_token_merging(sd_model, token_merging_ratio):
 @torch.inference_mode()
 def forge_model_reload():
     current_hash = str(model_data.forge_loading_parameters)
+    _moss_vision: bool = opts.moss_do_reference != "Disable"
 
-    if model_data.forge_hash == current_hash:
+    if model_data.forge_hash == current_hash and (not hasattr(model_data.sd_model, "has_vision") or model_data.sd_model.has_vision == _moss_vision):
         return model_data.sd_model, False
 
     print("Loading Model: " + str(model_data.forge_loading_parameters))
@@ -374,6 +375,10 @@ def forge_model_reload():
         timer.record("forge model load")
     finally:
         memory_management.soft_empty_cache()
+
+    if dynamic_args.moss and not _moss_vision:
+        del sd_model.text_processing_engine_qwen.text_encoder.transformer.visual
+        sd_model.text_processing_engine_qwen.text_encoder.transformer.visual = None
 
     sd_model.extra_generation_params = {}
     sd_model.comments = []

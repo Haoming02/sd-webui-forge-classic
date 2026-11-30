@@ -47,6 +47,10 @@ class MOSSImage(ForgeDiffusionEngine):
 
         self.use_shift = True
 
+    @property
+    def has_vision(self) -> bool:
+        return self.text_processing_engine_qwen.text_encoder.transformer.visual is not None
+
     @torch.inference_mode()
     def get_learned_conditioning(self, prompt: "SdConditioning"):
         memory_management.load_model_gpu(self.forge_objects.clip.patcher)
@@ -57,7 +61,7 @@ class MOSSImage(ForgeDiffusionEngine):
                 _references.insert(0, self.ini_latent)
                 self.ini_latent = None
 
-            if (mode := opts.moss_do_reference) in REFERENCE_METHODS and bool(_references):
+            if self.has_vision and (mode := opts.moss_do_reference) in REFERENCE_METHODS and bool(_references):
                 return self.get_learned_conditioning_with_image(prompt, _references, *REFERENCE_METHODS[mode])
             else:
                 dynamic_args.ref_latents.clear()
@@ -103,7 +107,7 @@ class MOSSImage(ForgeDiffusionEngine):
 
     @torch.inference_mode()
     def encode_first_stage(self, x: torch.Tensor):
-        if opts.moss_do_reference in REFERENCE_METHODS:
+        if self.has_vision and opts.moss_do_reference in REFERENCE_METHODS:
             self.store_reference(x[:1].movedim(1, -1).mul(0.5).add(0.5).cpu())
 
         if not dynamic_args.is_referencing:
