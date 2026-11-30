@@ -455,7 +455,7 @@ def create_ui():
                     paste_button=toprow.paste,
                     tabname="txt2img",
                     source_text_component=toprow.prompt,
-                    source_image_component=None,
+                    negative_prompt_component=toprow.negative_prompt,
                 )
             )
 
@@ -473,9 +473,6 @@ def create_ui():
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)
 
         extra_tabs.__exit__()
-
-        if shared.opts.paste_safe_guard:
-            toprow.hook_paste_guard()
 
     scripts.scripts_current = scripts.scripts_img2img
     scripts.scripts_img2img.initialize_scripts(is_img2img=True)
@@ -805,7 +802,7 @@ def create_ui():
                     paste_button=toprow.paste,
                     tabname="img2img",
                     source_text_component=toprow.prompt,
-                    source_image_component=None,
+                    negative_prompt_component=toprow.negative_prompt,
                 )
             )
 
@@ -822,9 +819,6 @@ def create_ui():
         ui_extra_networks.setup_ui(extra_networks_ui_img2img, output_panel.gallery)
 
         extra_tabs.__exit__()
-
-        if shared.opts.paste_safe_guard:
-            toprow.hook_paste_guard()
 
     scripts.scripts_current = None
 
