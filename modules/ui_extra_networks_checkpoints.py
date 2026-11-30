@@ -15,10 +15,12 @@ class ExtraNetworksPageCheckpoints(ui_extra_networks.ExtraNetworksPage):
         shared.refresh_checkpoints()
 
     def create_item(self, name, index=None, enable_filter=True):
-        checkpoint: sd_models.CheckpointInfo = sd_models.checkpoint_aliases.get(name)
-        if checkpoint is None:
-            return
+        with sd_models.checkpoints_lock:
+            checkpoint = sd_models.checkpoint_aliases.get(name)
+        if checkpoint is not None:
+            return self._create_item(name, checkpoint, index)
 
+    def _create_item(self, name, checkpoint: sd_models.CheckpointInfo, index):
         path = os.path.splitext(checkpoint.filename)[0]
         search_terms = [self.search_terms_from_path(checkpoint.filename)]
         if checkpoint.sha256:
@@ -41,14 +43,10 @@ class ExtraNetworksPageCheckpoints(ui_extra_networks.ExtraNetworksPage):
         }
 
     def list_items(self):
-        # instantiate a list to protect against concurrent modification
-        # (the lock keeps a refresh in another thread from emptying the list while we read it)
         with sd_models.checkpoints_lock:
-            names = list(sd_models.checkpoints_list)
-            items = [self.create_item(name, index) for index, name in enumerate(names)]
-        for item in items:
-            if item is not None:
-                yield item
+            checkpoints = list(sd_models.checkpoints_list.items())
+        for index, (name, checkpoint) in enumerate(checkpoints):
+            yield self._create_item(name, checkpoint, index)
 
     def allowed_directories_for_previews(self):
         return [v for v in (*shared.cmd_opts.ckpt_dirs, sd_models.model_path) if os.path.isdir(str(v))]
