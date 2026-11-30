@@ -14,6 +14,7 @@ from modules import cache, errors, extra_networks, hashes, modelloader, paths, p
 from modules.prompt_parser import DictWithShape, SdConditioning  # noqa
 from modules.shared import cmd_opts, opts
 from modules.timer import Timer
+from modules.util import model_path_sort_key
 
 model_dir = "Stable-diffusion"
 model_path = os.path.abspath(os.path.join(paths.models_path, model_dir))
@@ -125,7 +126,8 @@ def setup_model():
 
 
 def checkpoint_tiles(use_short=False):
-    return [x.short_title if use_short else x.name for x in checkpoints_list.values()]
+    checkpoints = sorted(checkpoints_list.values(), key=lambda info: model_path_sort_key(info.filename))
+    return [info.short_title if use_short else info.name for info in checkpoints]
 
 
 def list_models():

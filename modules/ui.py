@@ -271,9 +271,8 @@ def create_ui():
                                 with FormRow(elem_id="txt2img_hires_fix_row3", variant="compact", visible=shared.opts.hires_fix_show_sampler):
 
                                     def _load_models():
-                                        checkpoints = shared.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short)
-                                        modules = main_entry.module_list.keys() if shared.opts.sd_modules_dropdown_use_short else main_entry.module_map.values()
-                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + list(modules)]
+                                        checkpoints, modules = main_entry.model_choices()
+                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + modules]
 
                                     checkpoints_list, modules_list = _load_models()
 

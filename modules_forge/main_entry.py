@@ -19,6 +19,7 @@ from modules import (
     shared_items,
     ui_common,
 )
+from modules.util import model_path_sort_key
 from modules_forge.presets import PresetArch, is_video, use_distill, use_shift
 
 logger = logging.getLogger("ui_models")
@@ -88,10 +89,15 @@ def find_files_with_extensions(base_path: os.PathLike, extensions: list[str]) ->
     return found_files
 
 
-def refresh_models() -> tuple[list[os.PathLike], list[os.PathLike]]:
+def model_choices() -> tuple[list[str], list[str]]:
+    checkpoints = shared_items.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short)
+    modules = module_list.keys() if shared.opts.sd_modules_dropdown_use_short else module_map.values()
+    return checkpoints, list(modules)
+
+
+def refresh_models() -> tuple[list[str], list[str]]:
     shared_items.refresh_checkpoints()
     shared_items.refresh_vae_list()
-    ckpt_list = shared_items.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short)
 
     file_extensions = ("ckpt", "pt", "pth", "bin", "safetensors", "sft", "gguf")
 
@@ -113,16 +119,13 @@ def refresh_models() -> tuple[list[os.PathLike], list[os.PathLike]]:
             rel = os.path.normpath(os.path.relpath(path, vae_path))
             _module_map[file] = rel
 
+    sorted_modules = sorted(_module_list.items(), key=lambda item: model_path_sort_key(item[1]))
     module_list.clear()
     module_map.clear()
+    module_list.update(sorted_modules)
+    module_map.update((title, _module_map[title]) for title, _ in sorted_modules)
 
-    module_list.update({title: _module_list[title] for title in sorted(_module_list)})
-    module_map.update({title: _module_map[title] for title in sorted(_module_map)})
-
-    if shared.opts.sd_modules_dropdown_use_short:
-        return ckpt_list, list(module_list.keys())
-    else:
-        return ckpt_list, list(module_map.values())
+    return model_choices()
 
 
 def refresh_model_loading_parameters(*, refresh: bool = True, disable_log: bool = False):
