@@ -3,6 +3,7 @@ import math
 import os.path
 import re
 import sys
+import threading
 from typing import OrderedDict
 
 import torch
@@ -21,6 +22,9 @@ model_path = os.path.abspath(os.path.join(paths.models_path, model_dir))
 
 checkpoints_list: OrderedDict[str, "CheckpointInfo"] = OrderedDict()
 checkpoint_aliases: OrderedDict[str, "CheckpointInfo"] = OrderedDict()
+
+# Serialize refreshes and protect checkpoint registry updates and snapshots.
+checkpoints_lock = threading.Lock()
 
 
 def replace_key(d, key, new_key, value):
@@ -92,27 +96,29 @@ class CheckpointInfo:
             checkpoint_aliases[id] = self
 
     def calculate_shorthash(self):
-        self.sha256 = hashes.sha256(self.filename, f"checkpoint/{self.name}")
-        if self.sha256 is None:
-            return
+        sha256 = hashes.sha256(self.filename, f"checkpoint/{self.name}")
+        with checkpoints_lock:
+            self.sha256 = sha256
+            if sha256 is None:
+                return
 
-        shorthash = self.sha256[0:10]
-        if self.shorthash == self.sha256[0:10]:
-            return self.shorthash
+            shorthash = sha256[:10]
+            if self.shorthash == shorthash:
+                return shorthash
 
-        self.shorthash = shorthash
+            old_title = self.title
+            self.shorthash = shorthash
+            self.title = f"{self.name} [{shorthash}]"
+            self.short_title = f"{self.name_for_extra} [{shorthash}]"
+            if shorthash not in self.ids:
+                self.ids += [shorthash, sha256, self.title, self.short_title]
 
-        if self.shorthash not in self.ids:
-            self.ids += [self.shorthash, self.sha256, f"{self.name} [{self.shorthash}]", f"{self.name_for_extra} [{self.shorthash}]"]
+            # A refresh can replace or remove this entry while the file is being hashed.
+            if checkpoints_list.get(old_title) is self:
+                replace_key(checkpoints_list, old_title, self.title, self)
+                self.register()
 
-        old_title = self.title
-        self.title = f"{self.name} [{self.shorthash}]"
-        self.short_title = f"{self.name_for_extra} [{self.shorthash}]"
-
-        replace_key(checkpoints_list, old_title, self.title, self)
-        self.register()
-
-        return self.shorthash
+            return shorthash
 
     def __str__(self):
         return str(dict(filename=self.filename, hash=self.hash))
@@ -131,20 +137,21 @@ def checkpoint_tiles(use_short=False):
 
 
 def list_models():
-    checkpoints_list.clear()
-    checkpoint_aliases.clear()
-    model_list: set[str] = set()
+    with checkpoints_lock:
+        model_list: set[str] = set()
+        for _dir in (*cmd_opts.ckpt_dirs, model_path):
+            model_list.update(modelloader.load_models(model_path=_dir, ext_filter=[".ckpt", ".safetensors", ".gguf"], ext_blacklist=[".vae.ckpt", ".vae.safetensors"]))
 
-    for _dir in (*cmd_opts.ckpt_dirs, model_path):
-        model_list.update(modelloader.load_models(model_path=_dir, ext_filter=[".ckpt", ".safetensors", ".gguf"], ext_blacklist=[".vae.ckpt", ".vae.safetensors"]))
+        checkpoints_list.clear()
+        checkpoint_aliases.clear()
 
-    for filename in sorted(model_list, key=shared.natural_sort_key):
-        try:
-            checkpoint_info = CheckpointInfo(filename)
-        except OSError as e:
-            errors.display(e, f"reading checkpoint {filename}")
-            continue
-        checkpoint_info.register()
+        for filename in sorted(model_list, key=shared.natural_sort_key):
+            try:
+                checkpoint_info = CheckpointInfo(filename)
+            except OSError as e:
+                errors.display(e, f"reading checkpoint {filename}")
+                continue
+            checkpoint_info.register()
 
 
 re_strip_checksum = re.compile(r"\s*\[[^]]+]\s*$")
