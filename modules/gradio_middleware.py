@@ -101,20 +101,13 @@ class GradioFastPropChangeMiddleware:
 
 class GradioTooManyArgsWarnMiddleware:
     """
-    Pure ASGI middleware that patches Gradio 4.40.0's frontend in memory to silence
-    the false-positive "Too many arguments provided for the endpoint." console warning.
-    Gradio's api_info omits skip_api inputs (e.g. gr.State) while the queue payload
-    still carries their values positionally, so the client-side validator always sees
-    more args than declared parameters. The extra args are required server-side, so
-    only the warning is removed, never the args.
-
-    Two layers:
-    1. index-*.js bundle: the console.warn call is replaced with a no-op.
-    2. HTML page: a console.warn filter is injected before </head>. The /assets route
-       sends no Cache-Control, so browsers cache the bundle heuristically and may keep
-       running a stale unpatched copy; the page itself is always re-fetched, so this
-       covers cached browsers too.
-    Falls back transparently to the unmodified Gradio assets if patterns don't match.
+    Pure ASGI middleware that patches Gradio 4.40.0's index-*.js bundle in memory to
+    silence the false-positive "Too many arguments provided for the endpoint." console
+    warning. Gradio's api_info omits skip_api inputs (e.g. gr.State) while the queue
+    payload still carries their values positionally, so the client-side validator
+    always sees more args than declared parameters. The extra args are required
+    server-side, so only the warning is removed, never the args.
+    Falls back transparently to the unmodified Gradio asset if the pattern doesn't match.
     """
 
     _JS_PATCHES = (
@@ -123,8 +116,6 @@ class GradioTooManyArgsWarnMiddleware:
             "0",
         ),
     )
-    _HTML_MARKER = b'id="forge-too-many-args-warn-filter"'
-    _HTML_SCRIPT = b'<script id="forge-too-many-args-warn-filter">' b"(function(){var o=console.warn;" b"console.warn=function(){" b'if(arguments.length&&typeof arguments[0]=="string"&&arguments[0].indexOf("Too many arguments provided for the endpoint.")!==-1)return;' b"o.apply(console,arguments);};})();</script>"
 
     def __init__(self, app):
         self.app = app
@@ -194,8 +185,120 @@ class GradioTooManyArgsWarnMiddleware:
                     await resp(scope, receive, send)
                     return
 
+        await self.app(scope, receive, send)
+
+
+class GradioHiddenTabWarnMiddleware:
+    """
+    Pure ASGI middleware that patches Gradio 4.40.0's Tabs-*.js bundle in memory to
+    silence the "Attempted to select a non-interactive or hidden tab." console warning.
+    The WebUI selects tabs that scripts hide (or that are not yet interactive), which
+    Gradio handles gracefully by not selecting the tab and logging the warning. Only
+    the warning is removed, never the behavior.
+    Falls back transparently to the unmodified Gradio asset if the pattern doesn't match.
+    """
+
+    _JS_PATCHES = (
+        (
+            'console.warn("Attempted to select a non-interactive or hidden tab.")',
+            "0",
+        ),
+    )
+
+    def __init__(self, app):
+        self.app = app
+        self._cache = {}
+
+    def _get_patched(self, basename: str):
+        if basename in self._cache:
+            return self._cache[basename]
+
+        import hashlib
+
+        import gradio
+
+        assets_dir = os.path.join(os.path.dirname(gradio.__file__), "templates", "frontend", "assets")
+        file_path = os.path.join(assets_dir, basename)
+        if not os.path.isfile(file_path):
+            self._cache[basename] = None
+            return None
+
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        if not all(old in content for old, _ in self._JS_PATCHES):
+            print(f"[Forge] Gradio hidden tab warn patch skipped for {basename} (Gradio version mismatch)")
+            self._cache[basename] = None
+            return None
+
+        for old, new in self._JS_PATCHES:
+            content = content.replace(old, new, 1)
+
+        payload = content.encode("utf-8")
+        etag = f'"{hashlib.sha256(payload).hexdigest()[:32]}"'
+        self._cache[basename] = (payload, etag)
+        print(f"[Forge] Applied Gradio hidden tab warn patch to {basename}")
+        return self._cache[basename]
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "GET":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if "/assets/Tabs-" in path and path.endswith(".js"):
+            basename = os.path.basename(path)
+            if basename.startswith("Tabs-") and basename.endswith(".js"):
+                patched = self._get_patched(basename)
+                if patched is not None:
+                    from starlette.responses import Response
+
+                    payload, etag = patched
+                    req_headers = {k.lower(): v for k, v in scope.get("headers", ())}
+                    if req_headers.get(b"if-none-match", b"").decode("latin-1") == etag:
+                        resp = Response(
+                            status_code=304,
+                            headers={"ETag": etag, "X-Forge-Gradio-Patch": "hidden-tab-warn"},
+                        )
+                    else:
+                        resp = Response(
+                            content=payload,
+                            media_type="application/javascript",
+                            headers={
+                                "ETag": etag,
+                                "Cache-Control": "no-cache",
+                                "X-Forge-Gradio-Patch": "hidden-tab-warn",
+                            },
+                        )
+                    await resp(scope, receive, send)
+                    return
+
+        await self.app(scope, receive, send)
+
+
+class GradioConsoleWarnFilterMiddleware:
+    """
+    Pure ASGI middleware that injects a console.warn filter into the Gradio HTML page
+    before </head>, silencing the warnings suppressed by the JS patches above. The
+    /assets route sends no Cache-Control, so browsers cache the bundles heuristically
+    and may keep running stale unpatched copies; the page itself is always re-fetched,
+    so this covers cached browsers too.
+    """
+
+    _HTML_MARKER = b'id="forge-gradio-warn-filter"'
+    _HTML_SCRIPT = b'<script id="forge-gradio-warn-filter">' b'(function(){var m=["Too many arguments provided for the endpoint.","Attempted to select a non-interactive or hidden tab."];' b"var o=console.warn;" b"console.warn=function(){" b'if(arguments.length&&typeof arguments[0]=="string"){for(var i=0;i<m.length;i++){if(arguments[0].indexOf(m[i])!==-1)return;}}' b"o.apply(console,arguments);};})();</script>"
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "GET":
+            await self.app(scope, receive, send)
+            return
+
         # The HTML page (also under --subpath, e.g. /foo/) is always re-fetched, so
         # inject the console.warn filter there to cover stale cached JS bundles.
+        path = scope.get("path", "")
         segments = [s for s in path.split("/") if s]
         if not (path == "/" or (path.endswith("/") and len(segments) == 1)):
             await self.app(scope, receive, send)

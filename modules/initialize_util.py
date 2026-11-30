@@ -7,7 +7,9 @@ import sys
 import starlette
 
 from modules.gradio_middleware import (
+    GradioConsoleWarnFilterMiddleware,
     GradioFastPropChangeMiddleware,
+    GradioHiddenTabWarnMiddleware,
     GradioTooManyArgsWarnMiddleware,
 )
 from modules.timer import startup_timer
@@ -204,6 +206,8 @@ def setup_middleware(app):
     app.user_middleware.insert(0, starlette.middleware.Middleware(GZipMiddleware, minimum_size=1000))
     app.user_middleware.append(starlette.middleware.Middleware(GradioFastPropChangeMiddleware))
     app.user_middleware.append(starlette.middleware.Middleware(GradioTooManyArgsWarnMiddleware))
+    app.user_middleware.append(starlette.middleware.Middleware(GradioHiddenTabWarnMiddleware))
+    app.user_middleware.append(starlette.middleware.Middleware(GradioConsoleWarnFilterMiddleware))
     configure_cors_middleware(app)
     if app.middleware_stack is not None:
         app.middleware_stack = app.build_middleware_stack()
