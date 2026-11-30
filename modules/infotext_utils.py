@@ -22,7 +22,7 @@ type_of_gr_update = type(gr.skip())
 
 
 class ParamBinding:
-    def __init__(self, paste_button: gr.Button, tabname: str, source_text_component: gr.Textbox = None, source_image_component: gr.Gallery | gr.Image = None, source_tabname: str = None, override_settings_component: gr.Dropdown = None, paste_field_names: list[str] = None):
+    def __init__(self, paste_button: gr.Button, tabname: str, source_text_component: gr.Textbox = None, source_image_component: gr.Gallery | gr.Image = None, source_tabname: str = None, override_settings_component: gr.Dropdown = None, paste_field_names: list[str] = None, *, negative_prompt_component: gr.Textbox | None = None):
         self.paste_button = paste_button
         self.tabname = tabname
         self.source_text_component = source_text_component
@@ -30,6 +30,7 @@ class ParamBinding:
         self.source_tabname = source_tabname
         self.override_settings_component = override_settings_component
         self.paste_field_names = paste_field_names or []
+        self.negative_prompt_component = negative_prompt_component
 
 
 class PasteField(tuple):
@@ -186,7 +187,7 @@ def _connect_paste_params_buttons(binding: ParamBinding):
         )
 
     if binding.source_text_component is not None and fields is not None:
-        connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings, binding.tabname)
+        connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings, binding.tabname, negative_prompt_component=binding.negative_prompt_component)
 
     if binding.source_tabname is not None and fields is not None:
         paste_field_names = [
@@ -232,7 +233,8 @@ def _connect_paste_params_buttons(binding: ParamBinding):
                 show_progress=False,
             ).then(fn=None, _js=f"switch_to_{binding.tabname}")
 
-    else:
+    elif binding.negative_prompt_component is None:
+        # The guarded top-row buttons are already on the destination tab.
         binding.paste_button.click(fn=None, _js=f"switch_to_{binding.tabname}")
 
 
@@ -533,8 +535,11 @@ def get_override_settings(params: dict[str, Any], *, skip_fields: list[str] = No
     return res
 
 
-def connect_paste(button: gr.Button, paste_fields: list[PasteField], input_comp: gr.Textbox, override_settings_component: gr.Dropdown, tabname: str):
-    def paste_func(prompt: str) -> list[gr.update]:
+def connect_paste(button: gr.Button, paste_fields: list[PasteField], input_comp: gr.Textbox, override_settings_component: gr.Dropdown, tabname: str, *, negative_prompt_component: gr.Textbox | None = None):
+    def paste_func(prompt: str, negative_prompt: str | None = None) -> list[gr.update]:
+        if shared.opts.paste_safe_guard and isinstance(negative_prompt, str) and negative_prompt.strip():
+            return [gr.skip() for _ in paste_fields]
+
         if not prompt and not (shared.cmd_opts.hide_ui_dir_config or shared.cmd_opts.no_prompt_history):
             try:
                 filename = os.path.join(data_path, "params.txt")
@@ -563,9 +568,13 @@ def connect_paste(button: gr.Button, paste_fields: list[PasteField], input_comp:
 
         paste_fields = paste_fields + [(override_settings_component, paste_settings)]
 
+    inputs = [input_comp]
+    if negative_prompt_component is not None:
+        inputs.append(negative_prompt_component)
+
     button.click(
         fn=paste_func,
-        inputs=[input_comp],
+        inputs=inputs,
         outputs=[x[0] for x in paste_fields],
         show_progress=False,
     ).then(fn=None, js=f"recalculate_prompts_{tabname}")

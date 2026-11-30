@@ -157,8 +157,3 @@ class Toprow:
     def create_styles_ui(self):
         self.ui_styles = ui_prompt_styles.UiPromptStyles(self.id_part, self.prompt, self.negative_prompt)
         self.ui_styles.setup_apply_button(self.apply_styles)
-
-    def hook_paste_guard(self):
-        # Handled client-side in javascript/promptField.js to avoid a Python round-trip
-        # and full Gradio tree re-render on every negative prompt keystroke.
-        assert self.negative_prompt is not None and self.paste is not None
