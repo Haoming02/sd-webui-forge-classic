@@ -245,13 +245,17 @@ def forge_main_entry():
     ui_img2img_steps = get_a1111_ui_component("img2img", "Steps")
 
     ui_txt2img_sampler = get_a1111_ui_component("txt2img", "sampler_name")
+    ui_txt2img_hr_sampler = get_a1111_ui_component("txt2img", "hr_sampler_name")
     ui_img2img_sampler = get_a1111_ui_component("img2img", "sampler_name")
     ui_txt2img_scheduler = get_a1111_ui_component("txt2img", "scheduler")
+    ui_txt2img_hr_scheduler = get_a1111_ui_component("txt2img", "hr_scheduler")
     ui_img2img_scheduler = get_a1111_ui_component("img2img", "scheduler")
 
     ui_txt2img_width = get_a1111_ui_component("txt2img", "Size-1")
+    ui_txt2img_hr_resize_x = get_a1111_ui_component("txt2img", "hr_resize_x")
     ui_img2img_width = get_a1111_ui_component("img2img", "Size-1")
     ui_txt2img_height = get_a1111_ui_component("txt2img", "Size-2")
+    ui_txt2img_hr_resize_y = get_a1111_ui_component("txt2img", "hr_resize_y")
     ui_img2img_height = get_a1111_ui_component("img2img", "Size-2")
 
     ui_txt2img_cfg = get_a1111_ui_component("txt2img", "CFG scale")
@@ -273,12 +277,16 @@ def forge_main_entry():
         ui_txt2img_hr_steps,
         ui_img2img_steps,
         ui_txt2img_sampler,
+        ui_txt2img_hr_sampler,
         ui_img2img_sampler,
         ui_txt2img_scheduler,
+        ui_txt2img_hr_scheduler,
         ui_img2img_scheduler,
         ui_txt2img_width,
+        ui_txt2img_hr_resize_x,
         ui_img2img_width,
         ui_txt2img_height,
+        ui_txt2img_hr_resize_y,
         ui_img2img_height,
         ui_txt2img_cfg,
         ui_txt2img_hr_cfg,
@@ -362,15 +370,21 @@ def on_preset_change(preset_name: str):
         _parse_value(preset.t2i.step),
         _parse_value(preset.hr.step),
         _parse_value(preset.i2i.step),
-        # ui_txt2img_sampler, ui_img2img_sampler, ui_txt2img_scheduler, ui_img2img_scheduler
+        # ui_txt2img_sampler, ui_txt2img_hr_sampler, ui_img2img_sampler
         gr.update(value=preset.t2i.sampler),
+        gr.update(value=preset.hr.sampler),
         gr.update(value=preset.i2i.sampler),
+        # ui_txt2img_scheduler, ui_txt2img_hr_scheduler, ui_img2img_scheduler
         gr.update(value=preset.t2i.scheduler),
+        gr.update(value=preset.hr.scheduler),
         gr.update(value=preset.i2i.scheduler),
-        # ui_txt2img_width, ui_img2img_width, ui_txt2img_height, ui_img2img_height
+        # ui_txt2img_width, ui_txt2img_hr_resize_x, ui_img2img_width
         _parse_value(preset.t2i.width),
+        _parse_value(preset.hr.width),
         _parse_value(preset.i2i.width),
+        # ui_txt2img_height, ui_txt2img_hr_resize_y, ui_img2img_height
         _parse_value(preset.t2i.height),
+        _parse_value(preset.hr.height),
         _parse_value(preset.i2i.height),
         # ui_txt2img_cfg, ui_txt2img_hr_cfg, ui_img2img_cfg
         _parse_value(preset.t2i.cfg),
