@@ -38,7 +38,7 @@ class PresetArch(Enum):
         return [member.name for member in PresetArch]
 
 
-def register_arch(arch: str, preset: dict | "Preset") -> "Preset":
+def register_arch(arch: str, preset: "dict | Preset") -> "Preset":
     """
     Register an additional architecture and its Preset from an extension.
     Registered architectures are included in `PresetArch.choices()` and in `load_presets()`.

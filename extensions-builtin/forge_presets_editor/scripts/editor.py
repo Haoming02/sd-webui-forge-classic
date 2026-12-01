@@ -1,5 +1,6 @@
 import json
 import os
+from dataclasses import asdict
 
 import gradio as gr
 from gradio.context import Context
@@ -19,15 +20,18 @@ def editor_ui(*args, **kwargs):
     ALL_SAMPLERS = list_samplers()
     ALL_SCHEDULERS = list_schedulers()
     ARCHITECTURES = sorted(PresetArch.choices()) if cmd_opts.sort_preset else PresetArch.choices()
+    BUILTIN_ARCHITECTURES = sorted(PresetArch.builtin_choices()) if cmd_opts.sort_preset else PresetArch.builtin_choices()
 
     DEFAULTS: dict[str, Preset] = {}
     ALL_PRESETS: dict[str, Preset] = {}
     BUILTINS: set[str] = {}
+    BUILTIN_DEFAULTS: set[str] = {}
 
     def _refresh():
-        nonlocal DEFAULTS, ALL_PRESETS, BUILTINS
+        nonlocal DEFAULTS, ALL_PRESETS, BUILTINS, BUILTIN_DEFAULTS
         DEFAULTS, ALL_PRESETS = load_presets(set(cmd_opts.disable_preset), log=False)
         BUILTINS = {p.name for p in DEFAULTS.values()}
+        BUILTIN_DEFAULTS = {p.name for p in DEFAULTS.values() if p.arch in PresetArch.builtin_choices()}
         CHOICES = sorted(ALL_PRESETS) if cmd_opts.sort_preset else list(ALL_PRESETS)
         return gr.update(value=CHOICES[0], choices=CHOICES)
 
@@ -86,7 +90,7 @@ def editor_ui(*args, **kwargs):
                 name = gr.Textbox(label="Preset Name", lines=1, max_lines=1)
                 ren_button = gr.Button("Rename Preset", variant="secondary")
                 new_button = gr.Button("New Preset", variant="primary")
-                new_arch = gr.Dropdown(label="Architecture", value=ARCHITECTURES[-1], choices=ARCHITECTURES)
+                new_arch = gr.Dropdown(label="Architecture", value=BUILTIN_ARCHITECTURES[-1], choices=BUILTIN_ARCHITECTURES)
 
         params = []
 
@@ -138,7 +142,10 @@ def editor_ui(*args, **kwargs):
         if current.fps:
             preset["fps"] = current.fps
 
-        if selected in BUILTINS:
+        if selected in BUILTINS and selected not in BUILTIN_DEFAULTS:
+            raise gr.Error("Preset is registered by an Extension, rename it to create a copy...")
+
+        if selected in BUILTIN_DEFAULTS:
             path = os.path.join(presets_dir, "overrides.json")
             overrides: dict[str, dict] = {}
 
@@ -209,16 +216,22 @@ def editor_ui(*args, **kwargs):
         if name in ALL_PRESETS:
             raise gr.Error(f'Name "{name}" already exists...')
 
-        if selected not in BUILTINS:
-            with open(os.path.join(presets_dir, "user.json"), "r", encoding="utf8") as f:
-                user: list[dict] = json.load(f)
+        if selected not in BUILTIN_DEFAULTS:
+            path = os.path.join(presets_dir, "user.json")
+            user: list[dict] = []
 
-            for i, p in enumerate(user):
-                if p["name"] == selected:
-                    user[i]["name"] = name
-                    break
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf8") as f:
+                    user = json.load(f)
 
-            with open(os.path.join(presets_dir, "user.json"), "w", encoding="utf8") as f:
+            if (i := next((i for i, p in enumerate(user) if p["name"] == selected), None)) is not None:
+                user[i]["name"] = name
+            else:
+                preset = asdict(ALL_PRESETS[selected])
+                preset["name"] = name
+                user.append(preset)
+
+            with open(path, "w", encoding="utf8") as f:
                 json.dump(user, f)
 
         else:
