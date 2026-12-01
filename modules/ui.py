@@ -271,9 +271,8 @@ def create_ui():
                                 with FormRow(elem_id="txt2img_hires_fix_row3", variant="compact", visible=shared.opts.hires_fix_show_sampler):
 
                                     def _load_models():
-                                        checkpoints = shared.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short)
-                                        modules = main_entry.module_list.keys() if shared.opts.sd_modules_dropdown_use_short else main_entry.module_map.values()
-                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + list(modules)]
+                                        checkpoints, modules = main_entry.model_choices()
+                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + modules]
 
                                     checkpoints_list, modules_list = _load_models()
 
@@ -456,7 +455,7 @@ def create_ui():
                     paste_button=toprow.paste,
                     tabname="txt2img",
                     source_text_component=toprow.prompt,
-                    source_image_component=None,
+                    negative_prompt_component=toprow.negative_prompt,
                 )
             )
 
@@ -474,9 +473,6 @@ def create_ui():
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)
 
         extra_tabs.__exit__()
-
-        if shared.opts.paste_safe_guard:
-            toprow.hook_paste_guard()
 
     scripts.scripts_current = scripts.scripts_img2img
     scripts.scripts_img2img.initialize_scripts(is_img2img=True)
@@ -806,7 +802,7 @@ def create_ui():
                     paste_button=toprow.paste,
                     tabname="img2img",
                     source_text_component=toprow.prompt,
-                    source_image_component=None,
+                    negative_prompt_component=toprow.negative_prompt,
                 )
             )
 
@@ -823,9 +819,6 @@ def create_ui():
         ui_extra_networks.setup_ui(extra_networks_ui_img2img, output_panel.gallery)
 
         extra_tabs.__exit__()
-
-        if shared.opts.paste_safe_guard:
-            toprow.hook_paste_guard()
 
     scripts.scripts_current = None
 

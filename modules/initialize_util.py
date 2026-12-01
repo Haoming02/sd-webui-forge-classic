@@ -1,10 +1,16 @@
 import json
+import logging
 import os
 import re
 import signal
 import sys
+from functools import cached_property
+from hashlib import sha256
+from pathlib import Path
 
 import starlette
+from starlette.datastructures import Headers
+from starlette.responses import Response
 
 from modules.timer import startup_timer
 
@@ -194,12 +200,82 @@ def configure_opts_onchange():
     startup_timer.record("opts onchange")
 
 
-def setup_middleware(app):
+class GradioFastPropChangeMiddleware:
+    """Patch Gradio 4.40.0's Blocks bundle to avoid full-tree updates on local input."""
+
+    _BUNDLE = "Blocks-B7cNA3Pj.js"
+    _ASSET_PATH = f"/assets/{_BUNDLE}"
+
+    _PATCHES = (
+        # 1. Blocks.svelte: tag user-originated "value" prop_change events as `_silent`
+        (
+            "const{id:B,prop:ne,value:X}=W.detail;D([{id:B,prop:ne,value:X}])",
+            'const{id:B,prop:ne,value:X}=W.detail;D([{id:B,prop:ne,value:X,_silent:ne==="value"}])',
+        ),
+        # 2. init.ts (`update_value`): O(1) fast-path write to `instance_map[id].props.value`
+        #    when no server layout flush (`v`) is pending, skipping `layout_store.update()`
+        (
+            "function b(h){h&&(Vt.push(h),v||(v=!0,p.set(!0),requestAnimationFrame(w)))}",
+            'function b(h){if(!v&&h&&h.length===1&&h[0]&&h[0]._silent&&s[h[0].id]){const y=h[0],$=s[y.id];let E;y.value instanceof Map?E=new Map(y.value):y.value instanceof Set?E=new Set(y.value):Array.isArray(y.value)?E=[...y.value]:y.value===null?E=null:typeof y.value=="object"?E={...y.value}:E=y.value;$.props[y.prop]=E;return}h&&(Vt.push(h),v||(v=!0,p.set(!0),requestAnimationFrame(w)))}',
+        ),
+        # 3. Render.svelte: avoid allocating `o.children.filter(...)` on non-statustracker nodes
+        #    and memoize `new Gradio(...)` (`nr`) across root updates when `o.id` is unchanged
+        (
+            'l.$$.update=()=>{l.$$.dirty&1&&t(0,o.children=o.children&&o.children.filter(w=>{const b=o.type!=="statustracker";return b||g.push(w),b}),o),l.$$.dirty&1&&o.type==="form"&&(o.children?.every(w=>!w.props.visible)?t(0,o.props.visible=!1,o):t(0,o.props.visible=!0,o)),l.$$.dirty&831&&t(6,n=new nr(o.id,a,_,r,i,c,u,cu,f))}',
+            'l.$$.update=()=>{l.$$.dirty&1&&o.type==="statustracker"&&o.children&&o.children.length&&(g.push(...o.children),t(0,o.children=[],o)),l.$$.dirty&1&&o.type==="form"&&(o.children?.every(w=>!w.props.visible)?t(0,o.props.visible=!1,o):t(0,o.props.visible=!0,o)),(!n||n._fid!==o.id||(l.$$.dirty&830))&&(t(6,n=new nr(o.id,a,_,r,i,c,u,cu,f)),n._fid=o.id)}',
+        ),
+    )
+
+    def __init__(self, app):
+        self.app = app
+
+    @cached_property
+    def _patched(self) -> tuple[bytes, str] | None:
+        import gradio
+
+        path = Path(gradio.__file__).parent / "templates" / "frontend" / "assets" / self._BUNDLE
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return None
+
+        if not all(old in content for old, _ in self._PATCHES):
+            logging.debug(f"[Forge] Gradio fast prop_change patch skipped for {self._BUNDLE} (bundle mismatch)")
+            return None
+
+        for old, new in self._PATCHES:
+            content = content.replace(old, new, 1)
+
+        payload = content.encode("utf-8")
+        etag = f'"{sha256(payload).hexdigest()[:32]}"'
+        logging.debug(f"[Forge] Applied Gradio O(1) prop_change patch to {self._BUNDLE}")
+        return payload, etag
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        root_path = scope.get("root_path", "").rstrip("/")
+        if scope["type"] != "http" or scope.get("method") != "GET" or path not in (self._ASSET_PATH, root_path + self._ASSET_PATH) or self._patched is None:
+            await self.app(scope, receive, send)
+            return
+
+        payload, etag = self._patched
+        headers = {"ETag": etag, "Cache-Control": "no-cache", "X-Forge-Gradio-Patch": "fast-prop-change"}
+        if Headers(scope=scope).get("if-none-match") == etag:
+            response = Response(status_code=304, headers=headers)
+        else:
+            response = Response(payload, media_type="application/javascript", headers=headers)
+        await response(scope, receive, send)
+
+
+def setup_middleware(app, *, gradio_ui=False):
     from starlette.middleware.gzip import GZipMiddleware
 
     app.user_middleware.insert(0, starlette.middleware.Middleware(GZipMiddleware, minimum_size=1000))
+    if gradio_ui:
+        app.user_middleware.append(starlette.middleware.Middleware(GradioFastPropChangeMiddleware))
     configure_cors_middleware(app)
-    app.build_middleware_stack()  # rebuild middleware stack on-the-fly
+    if app.middleware_stack is not None:
+        app.middleware_stack = app.build_middleware_stack()
 
 
 def configure_cors_middleware(app):

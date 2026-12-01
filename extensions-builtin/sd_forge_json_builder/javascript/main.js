@@ -11,18 +11,23 @@ Canvas Controls: scroll to zoom, middle-drag to pan, double-click empty space or
     let currentTab;
     let stopPromptLink = () => { };
 
-    onUiTabChange(() => {
+    function mountBuilder() {
         stopPromptLink();
-        currentTab = get_uiCurrentTab().textContent.trim();
+        currentTab = get_uiCurrentTab()
+            ?.getAttribute("aria-controls")
+            ?.match(/^tab_(.+)$/)?.[1];
+        if (!instance || !currentTab) return;
+
         const div = document.getElementById(`${currentTab}_json_builder`);
-        if (div == null) return;
+        if (div == null || instance.parentElement === div) return;
 
         div.childNodes[0].style.display = "none";
         div.appendChild(instance);
-    });
+    }
+
+    onUiTabChange(mountBuilder);
 
     onUiLoaded(() => {
-        currentTab = get_uiCurrentTab().textContent.trim();
         const PASTEL_COLORS = ["#ffb3ba", "#ffdfba", "#ffffba", "#baffc9", "#bae1ff", "#d7baff", "#ffbaf2"];
         let activePromptLink = null;
 
@@ -1028,6 +1033,7 @@ Canvas Controls: scroll to zoom, middle-drag to pan, double-click empty space or
         // ----- init -----
 
         instance = root;
+        mountBuilder();
         renderAll();
         fitStage();
         requestAnimationFrame(fitStage);

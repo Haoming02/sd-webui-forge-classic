@@ -132,7 +132,7 @@ def webui_worker():
         # running its code. We disable this here. Suggested by RyotaK.
         app.user_middleware = [x for x in app.user_middleware if x.cls.__name__ != "CORSMiddleware"]
 
-        initialize_util.setup_middleware(app)
+        initialize_util.setup_middleware(app, gradio_ui=True)
 
         progress.setup_progress_api(app)
         ui.setup_ui_api(app)
