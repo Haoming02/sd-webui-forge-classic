@@ -11,6 +11,8 @@ from modules.paths_internal import presets_dir
 logger = logging.getLogger("presets")
 setup_logger(logger)
 
+_registered_presets: dict[str, "Preset"] = {}
+
 
 class PresetArch(Enum):
     sd = 1  # SD1
@@ -29,7 +31,30 @@ class PresetArch(Enum):
 
     @staticmethod
     def choices() -> list[str]:
-        return [preset.name for preset in PresetArch]
+        return [member.name for member in PresetArch] + list(_registered_presets)
+
+    @staticmethod
+    def builtin_choices() -> list[str]:
+        return [member.name for member in PresetArch]
+
+
+def register_arch(arch: str, preset: dict | "Preset") -> "Preset":
+    """
+    Register an additional architecture and its Preset from an extension.
+    Registered architectures are included in `PresetArch.choices()` and in `load_presets()`.
+    """
+    assert (arch := arch.strip())
+    if arch in PresetArch.builtin_choices() or arch in _registered_presets:
+        raise ValueError(f'Architecture "{arch}" is already registered...')
+    if isinstance(preset, dict):
+        assert preset["arch"] == arch
+        preset = Preset(**{**preset, "arch": arch})
+    else:
+        assert isinstance(preset, Preset)
+        assert preset.arch == arch
+
+    _registered_presets[arch] = preset
+    return preset
 
 
 @dataclass
@@ -70,13 +95,14 @@ def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Pr
         builtin_presets: list[dict] = json.load(f)
 
     assert len(builtin_presets) == len(PresetArch)
-    assert {p["arch"] for p in builtin_presets} == set(PresetArch.choices())
+    assert {p["arch"] for p in builtin_presets} == set(PresetArch.builtin_choices())
 
+    overrides_presets: dict[str, dict] = {}
     overrides = os.path.join(presets_dir, "overrides.json")
     if os.path.isfile(overrides):
         with open(overrides, "r", encoding="utf8") as f:
-            overrides_presets: dict[str, dict] = json.load(f)
-        assert all(arch in PresetArch.choices() and value["arch"] == arch for arch, value in overrides_presets.items())
+            overrides_presets = json.load(f)
+        assert all(arch in PresetArch.builtin_choices() and value["arch"] == arch for arch, value in overrides_presets.items())
         builtin_presets = [overrides_presets.get(p["arch"], p) for p in builtin_presets]
 
     all_presets: dict[str, "Preset"] = dict()
@@ -98,6 +124,15 @@ def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Pr
         except Exception as e:
             logger.error(e)
             raise SystemExit
+
+    for arch, r_preset in _registered_presets.items():
+        if (override := overrides_presets.get(arch)) is not None:
+            r_preset = Preset(**{**override, "arch": arch})
+        if r_preset.name in _loaded:
+            logger.error(f'Ignoring Extension Preset "{r_preset.name}": name is already taken...')
+            continue
+        all_presets[r_preset.name] = r_preset
+        _loaded.add(r_preset.name)
 
     defaults: dict[str, "Preset"] = {p.arch: p for p in all_presets.values()}
 
