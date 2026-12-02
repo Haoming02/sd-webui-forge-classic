@@ -365,13 +365,7 @@ def apply_refiner(cfg_denoiser: "CFGDenoiser", x: torch.Tensor, sigma: torch.Ten
         cfg_denoiser.p.extra_network_data["lora"] = apply_lora_for_refiner(loras)
         extra_networks.activate(cfg_denoiser.p, cfg_denoiser.p.extra_network_data)
 
-    # The base-pass cond cache is stale here: `checkpoint_change(..., refresh=True)`
-    # above restored `forge_loading_parameters` to the original checkpoint, so
-    # cached_params would match the base-pass cache entry and return conds built
-    # for the base architecture (e.g. 2816-dim vector), which the refiner model
-    # (2560-dim) cannot consume. Drop the cache so conds are re-encoded for the refiner.
     cfg_denoiser.p.clear_prompt_cache()
-
     cfg_denoiser.p.setup_conds()
     cfg_denoiser.update_inner_model()
 
