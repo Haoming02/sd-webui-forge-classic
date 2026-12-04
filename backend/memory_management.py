@@ -812,7 +812,7 @@ def unet_dtype(device: torch.device = None, model_params: int = 0, supported_dty
         if model_params * 2 > free_model_memory:
             return weight_dtype
 
-    if PRIORITIZE_FP16 or weight_dtype == torch.float16:
+    if weight_dtype is torch.float16 or (PRIORITIZE_FP16 and weight_dtype is not torch.bfloat16):
         if torch.float16 in supported_dtypes and should_use_fp16(device=device, model_params=model_params):
             return torch.float16
 
@@ -895,7 +895,7 @@ def text_encoder_initial_device(load_device: torch.device, offload_device: torch
         return offload_device
 
 
-def text_encoder_dtype(device=None) -> torch.dtype:
+def text_encoder_dtype(device: torch.device = None, weight_dtype: torch.dtype = None) -> torch.dtype:
     if args.fp8_e4m3fn_text_enc:
         return torch.float8_e4m3fn
     if args.fp8_e5m2_text_enc:
@@ -906,6 +906,11 @@ def text_encoder_dtype(device=None) -> torch.dtype:
         return torch.bfloat16
     if args.fp32_text_enc:
         return torch.float32
+
+    if device is None:
+        device = text_encoder_device()
+    if weight_dtype is torch.bfloat16 and should_use_bf16(device):
+        return torch.bfloat16
 
     return torch.float16
 
