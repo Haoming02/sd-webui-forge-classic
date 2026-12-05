@@ -462,7 +462,8 @@ def create_ui():
             steps = scripts.scripts_txt2img.script("Sampler").steps
 
             no_config(width, height, cfg_scale, distilled_cfg_scale)
-            no_config(hr_second_pass_steps, hr_cfg, hr_distilled_cfg)
+            no_config(hr_sampler_name, hr_scheduler, hr_second_pass_steps)
+            no_config(hr_resize_x, hr_resize_y, hr_cfg, hr_distilled_cfg)
 
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
