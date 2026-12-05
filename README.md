@@ -22,7 +22,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 
 <br>
 
-## Features [Nov.]
+## Features [Dec.]
 > Most base features of the original [Automatic1111 Webui](https://github.com/AUTOMATIC1111/stable-diffusion-webui) should still function
 
 #### New Features
@@ -52,7 +52,6 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 > [!Tip]
 > Set `img2img_background_color` to `(255, 255, 255)` to support `img2img` for transparent image
 
-- [X] Support [Ernie-Image](https://huggingface.co/baidu/ERNIE-Image)
 - [X] Support [PiD 1.5](https://huggingface.co/nvidia/PiD)
     - `sdxl` / `qwen` / `flux1` / `flux2` (**not** `PixelDiT`)
     - use `PiD Integrated` to automatically upscale after generation
