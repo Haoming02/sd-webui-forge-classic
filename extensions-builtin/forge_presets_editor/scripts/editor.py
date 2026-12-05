@@ -277,7 +277,7 @@ def editor_ui(*args, **kwargs):
             json.dump(data, f)
 
         if opts.forge_preset == selected:
-            opts.set("forge_preset", BUILTINS[0])
+            opts.set("forge_preset", next(iter(BUILTINS)))
             opts.save(config_filename)
 
     new_button.click(
