@@ -142,9 +142,6 @@ def editor_ui(*args, **kwargs):
         if current.fps:
             preset["fps"] = current.fps
 
-        if selected in BUILTINS and selected not in BUILTIN_DEFAULTS:
-            raise gr.Error("Preset is registered by an Extension, rename it to create a copy...")
-
         if selected in BUILTIN_DEFAULTS:
             path = os.path.join(presets_dir, "overrides.json")
             overrides: dict[str, dict] = {}

@@ -20,7 +20,7 @@ from modules import (
     ui_common,
 )
 from modules.util import model_path_sort_key
-from modules_forge.presets import Preset, Sampling, load_presets
+from modules_forge.presets import Preset, Sampling, load_presets, reset_registration
 
 logger = logging.getLogger("ui_models")
 setup_logger(logger)
@@ -59,7 +59,7 @@ def make_checkpoint_manager_ui():
         if len(sd_models.checkpoints_list) > 0:
             shared.opts.set("sd_model_checkpoint", next(iter(sd_models.checkpoints_list.values())).name)
 
-    DEFAULTS, ALL_PRESETS = load_presets(set(shared.cmd_opts.disable_preset))
+    DEFAULTS, ALL_PRESETS = load_presets(set(shared.cmd_opts.disable_preset), main=True)
     if not ALL_PRESETS:
         raise ValueError("No Preset is Available...")
 
@@ -342,7 +342,7 @@ def on_preset_change(preset_name: str):
     shared.opts.save(shared.config_filename)
 
     preset: Preset = ALL_PRESETS[preset_name]
-    default: Preset = DEFAULTS[preset.arch]
+    default: Preset = DEFAULTS.get(preset.arch, preset)
 
     models: dict[str, str | list[str]] = shared.opts.forge_preset_models.get(preset.name, {})
     checkpoint = models.get("checkpoint", shared.opts.sd_model_checkpoint)
@@ -410,6 +410,7 @@ def capture_callbacks():
     global _CALLBACK_SET
     _CALLBACK_SET = False
     _refresh_callbacks.clear()
+    reset_registration()
 
 
 def on_refresh_checkpoint(callback: Callable, inputs: list[gr.components.Component] = None, outputs: list[gr.components.Component] = None):

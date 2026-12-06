@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Optional
 
@@ -11,7 +11,8 @@ from modules.paths_internal import presets_dir
 logger = logging.getLogger("presets")
 setup_logger(logger)
 
-_registered_presets: dict[str, "Preset"] = {}
+_PRESET_SET = False
+_registered_presets: dict[str, dict] = {}
 
 
 class PresetArch(Enum):
@@ -31,30 +32,32 @@ class PresetArch(Enum):
 
     @staticmethod
     def choices() -> list[str]:
-        return [member.name for member in PresetArch] + list(_registered_presets)
+        return [member.name for member in PresetArch] + list(_registered_presets.keys())
 
     @staticmethod
     def builtin_choices() -> list[str]:
         return [member.name for member in PresetArch]
 
 
-def register_arch(arch: str, preset: "dict | Preset") -> "Preset":
+def register_arch(arch: str, preset: "dict | Preset"):
     """
     Register an additional architecture and its Preset from an extension.
     Registered architectures are included in `PresetArch.choices()` and in `load_presets()`.
     """
+    if _PRESET_SET:
+        raise RuntimeError("Cannot register architecture after forge_main_entry")
+
     assert (arch := arch.strip())
     if arch in PresetArch.builtin_choices() or arch in _registered_presets:
         raise ValueError(f'Architecture "{arch}" is already registered...')
+
     if isinstance(preset, dict):
         assert preset["arch"] == arch
-        preset = Preset(**{**preset, "arch": arch})
     else:
-        assert isinstance(preset, Preset)
-        assert preset.arch == arch
+        assert isinstance(preset, Preset) and preset.arch == arch
+        preset = asdict(preset)
 
     _registered_presets[arch] = preset
-    return preset
 
 
 @dataclass
@@ -87,73 +90,114 @@ class Preset:
                 setattr(self, field, Sampling(**value))
 
 
-def load_presets(disabled: set[str], *, log: bool = True) -> tuple[dict[str, "Preset"], dict[str, "Preset"]]:
-    builtin = os.path.join(presets_dir, "builtin.json")
-    assert os.path.isfile(builtin)
+def load_presets(disabled: set[str], *, log: bool = True, main: bool = False) -> tuple[dict[str, "Preset"], dict[str, "Preset"]]:
 
-    with open(builtin, "r", encoding="utf8") as f:
-        builtin_presets: list[dict] = json.load(f)
+    def load_json(filename: str, default: type) -> list | dict:
+        if not os.path.isfile((path := os.path.join(presets_dir, filename))):
+            return default()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            logger.error(f'Failed to load "{path}":\n{e}')
+            return default()
 
-    assert len(builtin_presets) == len(PresetArch)
-    assert {p["arch"] for p in builtin_presets} == set(PresetArch.builtin_choices())
+    # 1. Built-In Presets ; should not be modified except for upstream updates
+    builtin_presets: list[dict] = load_json("builtin.json", list)
 
-    overrides_presets: dict[str, dict] = {}
-    overrides = os.path.join(presets_dir, "overrides.json")
-    if os.path.isfile(overrides):
-        with open(overrides, "r", encoding="utf8") as f:
-            overrides_presets = json.load(f)
-        assert all(arch in PresetArch.builtin_choices() and value["arch"] == arch for arch, value in overrides_presets.items())
-        builtin_presets = [overrides_presets.get(p["arch"], p) for p in builtin_presets]
+    if not all(
+        (
+            isinstance(builtin_presets, list),
+            all(isinstance(preset, dict) for preset in builtin_presets),
+            all(preset["arch"] in PresetArch.builtin_choices() for preset in builtin_presets),
+        )
+    ):
+        raise ValueError("Invalid Built-In Presets...")
 
-    all_presets: dict[str, "Preset"] = dict()
-    _loaded: set[str] = set()
+    # 2. Override Presets ; modified and/or renamed built-in presets, override default entries
+    overrides: dict[str, dict] = load_json("overrides.json", dict)
 
-    def register_preset(preset: dict[str, str | int | float]):
-        assert isinstance(preset, dict)
-        arch = preset["arch"].strip()
-        assert arch in PresetArch.choices()
-        name = preset["name"].strip()
-        assert name not in _loaded
-        if arch not in disabled:
-            all_presets[name] = Preset(**preset)
-            _loaded.add(name)
+    if not all(
+        (
+            isinstance(overrides, dict),
+            all(isinstance(k, str) and isinstance(v, dict) for k, v in overrides.items()),
+            all(arch in PresetArch.builtin_choices() for arch in overrides.keys()),
+        )
+    ):
+        raise ValueError("Invalid Override Presets...")
+
+    # 3. Registry
+    all_presets: dict[str, "Preset"] = {}
+    defaults: dict[str, "Preset"] = {}
+    loaded: set[str] = set()
+
+    def add_preset(preset: dict, *, is_override: bool = False):
+        if not isinstance(preset, dict):
+            logger.error(f"Skipping non-dict Preset:\n{preset!r}")
+            return
+
+        if not (name := str(preset.get("name", "")).strip()):
+            logger.error(f"Skipping no-name Preset:\n{preset!r}")
+            return
+
+        if (arch := str(preset.get("arch", "")).strip()) not in PresetArch.choices():
+            logger.error(f'Skipping Preset "{name}": unknown architecture "{arch}"...')
+            return
+
+        if name in loaded and not is_override:
+            logger.error(f'Skipping Preset "{name}": duplicated name...')
+            return
+
+        if arch in disabled:
+            return
+
+        try:
+            preset = Preset(**{**preset, "name": name, "arch": arch})
+        except Exception as e:
+            logger.error(f'Failed to load Preset "{name}":\n{e}')
+            return
+
+        all_presets[name] = preset
+        loaded.add(name)
 
     for preset in builtin_presets:
-        try:
-            register_preset(preset)
-        except Exception as e:
-            logger.error(e)
-            raise SystemExit
+        arch = preset["arch"]
+        if (override := overrides.get(arch, None)) is not None:
+            add_preset(override)
+        else:
+            add_preset(preset)
 
-    for arch, r_preset in _registered_presets.items():
-        if (override := overrides_presets.get(arch)) is not None:
-            r_preset = Preset(**{**override, "arch": arch})
-        if r_preset.name in _loaded:
-            logger.error(f'Ignoring Extension Preset "{r_preset.name}": name is already taken...')
-            continue
-        all_presets[r_preset.name] = r_preset
-        _loaded.add(r_preset.name)
+    for preset in _registered_presets.values():
+        add_preset(preset)
 
-    defaults: dict[str, "Preset"] = {p.arch: p for p in all_presets.values()}
+    defaults.update({p.arch: p for p in all_presets.values()})
+    extension_names = {p["name"].strip() for p in _registered_presets.values()}
 
-    for path in os.listdir(presets_dir):
-        if not path.endswith(".json"):
-            continue
-        if path in ("builtin.json", "overrides.json"):
-            continue
+    # 4. User Presets ; newly added presets / modified Extension presets
+    user_presets: list[dict] = load_json("user.json", list)
 
-        with open(os.path.join(presets_dir, path), "r", encoding="utf8") as f:
-            _presets = json.load(f)
-            if isinstance(_presets, dict):
-                _presets = [_presets]
+    if isinstance(user_presets, dict):
+        user_presets = [user_presets]
 
-        for _preset in _presets:
-            try:
-                register_preset(_preset)
-            except Exception as e:
-                logger.error(e)
+    if not (isinstance(user_presets, list) and all(isinstance(preset, dict) for preset in user_presets)):
+        logger.error('Invalid "user.json": expected a list of presets...')
+        user_presets = []
+
+    for preset in user_presets:
+        name = str(preset.get("name", "")).strip()
+        add_preset(preset, is_override=name in extension_names)
 
     if log:
         logger.info(f"Loaded {len(all_presets)} UI Presets")
 
+    if main:
+        global _PRESET_SET
+        _PRESET_SET = True
+
     return defaults, all_presets
+
+
+def reset_registration():
+    global _PRESET_SET
+    _PRESET_SET = False
+    _registered_presets.clear()
