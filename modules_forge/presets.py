@@ -41,8 +41,11 @@ class PresetArch(Enum):
 
 def register_arch(arch: str, preset: "dict | Preset"):
     """
-    Register an additional architecture and its Preset from an extension.
-    Registered architectures are included in `PresetArch.choices()` and in `load_presets()`.
+    Register an additional architecture and its Preset from an extension
+
+    Registered architectures are included in `PresetArch.choices()` and in `load_presets()`
+
+    Call this function in `modules.script_callbacks.on_ui_settings`
     """
     if _PRESET_SET:
         raise RuntimeError("Cannot register architecture after forge_main_entry")
