@@ -78,7 +78,7 @@ def taesd_decode(mdl: "sd_vae_taesd.TAESDDecoder", sample: torch.Tensor, tile: i
     overlap = max(round(tile / 3 / 4) * 4, 20)
 
     while True:
-        if memory_required(tile + overlap, tile + overlap) < free_memory:
+        if memory_required(tile + 2 * overlap, tile + 2 * overlap) < free_memory:
             break
         tile = round(tile * 0.45) * 2
         overlap = max(round(tile / 3 / 4) * 4, 20)
