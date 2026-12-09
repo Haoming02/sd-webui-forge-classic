@@ -14,6 +14,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from backend import memory_management
 from backend.args import dynamic_args
 from backend.sampling.sampling_function import sampling_cleanup, sampling_prepare
 from modules import (
@@ -55,6 +56,48 @@ def setup_img2img_steps(p, steps=None):
 approximation_indexes = {"Full": 0, "Approx NN": 1, "RGB": 2, "TAESD": 3}
 
 
+def taesd_decode(mdl: "sd_vae_taesd.TAESDDecoder", sample: torch.Tensor) -> torch.Tensor:
+    """
+    Decode the latent with TAESD;
+    if the full-size decode would not fit in the free VRAM, perform tiled decoding instead
+    """
+    if not isinstance(mdl, sd_vae_taesd.TAESDDecoder) or mdl.latent_channels == 32:
+        return mdl(sample).detach().mul_(2).sub_(1)  # 128-channel TAESD uses GroupNorm (i.e. does not tile)
+
+    memory_required = lambda h, w: 3 * 64 * B * (h * 8) * (w * 8) * memory_management.dtype_size(sample.dtype)
+    free_memory = memory_management.get_free_memory(sample.device)
+
+    B, _, H, W = sample.shape
+    if memory_required(H, W) < free_memory:
+        return mdl(sample).detach().mul_(2).sub_(1)
+
+    tile = min(H, W)
+    overlap = max(round(tile / 12) * 4, 20)
+
+    while True:
+        if memory_required(tile + 2 * overlap, tile + 2 * overlap) < free_memory:
+            break
+        tile = round(tile * 0.45) * 2
+        overlap = max(round(tile / 12) * 4, 20)
+        if tile <= overlap:
+            return None
+
+    output = None
+
+    for y0 in range(0, H, tile):
+        for x0 in range(0, W, tile):
+            y1, x1 = min(y0 + tile, H), min(x0 + tile, W)
+            ya, xa, yb, xb = max(0, y0 - overlap), max(0, x0 - overlap), min(H, y1 + overlap), min(W, x1 + overlap)
+            result = mdl(sample[:, :, ya:yb, xa:xb]).detach()
+            f = result.shape[-1] // (xb - xa)
+            if output is None:
+                output = torch.empty((B, result.shape[1], H * f, W * f), device=result.device, dtype=result.dtype)
+            output[:, :, y0 * f : y1 * f, x0 * f : x1 * f] = result[:, :, (y0 - ya) * f : (y1 - ya) * f, (x0 - xa) * f : (x1 - xa) * f]
+            del result
+
+    return output.mul_(2).sub_(1)
+
+
 def samples_to_images_tensor(sample, approximation=None, model=None):
     """Transforms 4-channel latent space images into 3-channel RGB image tensors, with values in range [-1, 1]."""
     x_sample = None
@@ -65,20 +108,19 @@ def samples_to_images_tensor(sample, approximation=None, model=None):
             approximation = 2
 
     if approximation == 1:
-        if (mdl := sd_vae_approx.model()) is not None:
-            x_sample = mdl(sample.to(devices.device, devices.dtype)).detach()
-        else:
+        if (mdl := sd_vae_approx.model()) is None:
+            approximation = 2
+        elif (x_sample := mdl(sample.to(devices.device, devices.dtype)).detach()) is None:
             approximation = 2
     elif approximation == 3:
-        if (mdl := sd_vae_taesd.decoder_model()) is not None:
-            x_sample = mdl(sample.to(devices.device, devices.dtype)).detach()
-            x_sample = x_sample * 2 - 1
-        else:
+        if (mdl := sd_vae_taesd.decoder_model()) is None:
+            approximation = 2
+        elif (x_sample := taesd_decode(mdl, sample.to(devices.device, devices.dtype))) is None:
             approximation = 2
 
     if approximation == 2:
         x_sample = sd_vae_approx.cheap_approximation(sample).detach()
-    elif x_sample is None:
+    if x_sample is None:
         x_sample = (model or shared.sd_model).decode_first_stage(sample)
 
     return x_sample
