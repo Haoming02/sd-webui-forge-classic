@@ -1,4 +1,4 @@
-# https://github.com/Comfy-Org/ComfyUI/blob/v0.35.0/comfy_extras/nodes_sparse_attention.py
+# https://github.com/Comfy-Org/ComfyUI/blob/master/comfy_extras/nodes_sparse_attention.py
 
 import logging
 import re
@@ -19,17 +19,16 @@ from modules.ui_components import InputAccordion
 logger = logging.getLogger("SolAttn")
 setup_logger(logger)
 
-HEAD_DIM = 128
-
 
 class SparseAttnPatch:
 
-    def __init__(self, tau, sigma_start, sigma_end, min_tokens, extra_tokens, dense_blocks, verbose):
+    def __init__(self, tau, sigma_start, sigma_end, min_tokens, extra_tokens, dense_blocks, verbose, topk_ratio=0.0):
         self.tau = tau
+        self.topk_ratio = topk_ratio
         self.sigma_start = sigma_start
         self.sigma_end = sigma_end
         self.min_tokens = min_tokens
-        self.extra_tokens = extra_tokens
+        self.extra_tokens = 0 if topk_ratio else extra_tokens
         self.dense_blocks = dense_blocks
         self.verbose = verbose
 
@@ -57,13 +56,11 @@ class SparseAttnPatch:
     @staticmethod
     def ineligible(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, dim_head: int) -> str | None:
         if q.device.type != "cuda":
-            return "CUDA device is required"
-        if not ck.sol_attn_is_available(q.device):
-            return "sol_attn is not available for this GPU"
+            return "CUDA or ROCm device is required"
+        if not ck.sol_attn_is_available(q.device, dim_head):
+            return f"sol_attn is not available for this GPU at head_dim {dim_head}"
         if q.dtype not in (torch.bfloat16, torch.float16, torch.float32):
             return f'dtype "{q.dtype}" is not supported'
-        if dim_head != HEAD_DIM:
-            return f"head_dim ({dim_head}) != {HEAD_DIM}"
         if q.shape != k.shape or q.shape != v.shape:
             return "cross-attention"
         if k.dtype != q.dtype or v.dtype != q.dtype:
@@ -83,31 +80,31 @@ def make_attention_override(patch: "SparseAttnPatch", prev_attn: Callable) -> Ca
             return dense()
 
         transformer_options: dict = kwargs.get("transformer_options") or {}
-        tokens: int = q.shape[2 if kwargs.get("skip_reshape", False) else 1]
+        skip_reshape = kwargs.get("skip_reshape", False)
+        tokens: int = q.shape[2 if skip_reshape else 1]
 
         reason = patch.dense_reason(transformer_options, tokens, transformer_options.get("block_index", None))
         if reason is not None:
             patch.log_once(("dense", tokens, reason), f"dense: {reason}")
             return dense()
 
-        if kwargs.get("skip_reshape", False):
-            b, _, _, dim_head = q.shape
+        b = q.shape[0]
+        dim_head = q.shape[-1] if skip_reshape else q.shape[-1] // heads
+        reason = patch.ineligible(q, k, v, dim_head)
+        if reason is not None:
+            patch.log_once(("ineligible", tuple(q.shape), reason), f"dense: {reason}")
+            return dense()
+
+        if skip_reshape:
             qs, ks, vs = (t.transpose(1, 2) for t in (q, k, v))
         else:
-            b, _, dim_head = q.shape
-            dim_head //= heads
             qs, ks, vs = (t.view(b, -1, heads, dim_head) for t in (q, k, v))
-
-        reason = patch.ineligible(qs, ks, vs, dim_head)
-        if reason is not None:
-            patch.log_once(("ineligible", tuple(qs.shape), reason), f"dense: {reason}")
-            return dense()
 
         if q.dtype == torch.float32:
             qs, ks, vs = (t.to(dtype=torch.bfloat16) for t in (qs, ks, vs))
 
-        out = ck.sol_attn(qs, ks, vs, tau=patch.tau, scale=kwargs.get("scale"), token_aug=patch.extra_tokens).to(q.dtype)
-        patch.log_once(("sparse", tuple(qs.shape)), "sparse")
+        out = ck.sol_attn(qs, ks, vs, tau=patch.tau, scale=kwargs.get("scale"), token_aug=patch.extra_tokens, topk_ratio=patch.topk_ratio, key_order_from=0 if patch.topk_ratio else None).to(q.dtype)
+        patch.log_once(("sparse", tuple(qs.shape)), "sparse: Spark-Attn" if patch.topk_ratio else "sparse: Sol-Attn")
 
         if kwargs.get("skip_output_reshape", False):
             return out.transpose(1, 2)
@@ -127,8 +124,10 @@ class SparseAttentionForForge(scripts.Script):
 
     def ui(self, *args, **kwargs):
         with InputAccordion(False, label=self.title()) as enable:
+            method = gr.Radio(choices=("Sol-Attn", "Spark-Attn"), value="Sol-Attn", label="Method")
             with gr.Row():
                 tau = gr.Slider(value=1.25, minimum=0.0, maximum=4.0, step=0.05, label="Tau", info="higher = faster & worse quality")
+                keep_percent = gr.Slider(value=20.0, minimum=0.5, maximum=95.0, step=0.5, label="Keep Percent", info="percentage of key blocks kept for exact attention", visible=False)
                 percent = RangeSlider(minimum=0.0, maximum=1.0, step=0.05, value=(0.15, 0.85), label="Timestep Range")
             with gr.Row():
                 min_tokens = gr.Slider(value=4096, minimum=0, maximum=32768, step=512, label="Tokens Threshold", info="model & resolution dependent ; higher = slower & better quality")
@@ -136,11 +135,22 @@ class SparseAttentionForForge(scripts.Script):
             dense_blocks = gr.Textbox(value="", lines=1, max_lines=1, placeholder="0, 1, 25-27", label="Dense Blocks", info="blocks to keep dense (i.e. slower / better quality)")
             verbose = gr.Checkbox(False, label="Verbose (Debug)")
 
-        return [enable, tau, percent, min_tokens, extra_tokens, dense_blocks, verbose]
+            method.change(
+                lambda value: (gr.update(visible=value == "Sol-Attn"), gr.update(visible=value == "Spark-Attn"), gr.update(visible=value == "Sol-Attn")),
+                inputs=[method],
+                outputs=[tau, keep_percent, extra_tokens],
+                show_progress=False,
+                queue=False,
+            )
 
-    def process_before_every_sampling(self, p, enable: bool, tau: float = 1.25, percent: tuple[float, float] = (0.15, 0.85), min_tokens: int = 4096, extra_tokens: int = 0, dense_blocks: str = "", verbose: bool = False, **kwargs):
+        return [enable, tau, percent, min_tokens, extra_tokens, dense_blocks, verbose, method, keep_percent]
+
+    def process_before_every_sampling(self, p, enable: bool, tau: float = 1.25, percent: tuple[float, float] = (0.15, 0.85), min_tokens: int = 4096, extra_tokens: int = 0, dense_blocks: str = "", verbose: bool = False, method: str = "Sol-Attn", keep_percent: float = 20.0, **kwargs):
         if not enable:
             return
+
+        if method == "Spark-Attn":
+            assert 0 < keep_percent < 100
 
         unet = p.sd_model.forge_objects.unet
 
@@ -153,12 +163,13 @@ class SparseAttentionForForge(scripts.Script):
             extra_tokens=extra_tokens,
             dense_blocks=self._parse_block_list(dense_blocks),
             verbose=verbose,
+            topk_ratio=keep_percent / 100.0 if method == "Spark-Attn" else 0.0,
         )
 
         p.sd_model.forge_objects.unet = patched_unet
 
     @staticmethod
-    def _apply_block_sparse_attention(model: "ModelPatcher", tau: float, start_percent: float, end_percent: float, min_tokens: int, extra_tokens: int, dense_blocks: set[int], verbose: bool) -> "ModelPatcher":
+    def _apply_block_sparse_attention(model: "ModelPatcher", tau: float, start_percent: float, end_percent: float, min_tokens: int, extra_tokens: int, dense_blocks: set[int], verbose: bool, topk_ratio: float = 0.0) -> "ModelPatcher":
         model_sampling = model.model.predictor
 
         patch = SparseAttnPatch(
@@ -169,6 +180,7 @@ class SparseAttentionForForge(scripts.Script):
             extra_tokens=extra_tokens,
             dense_blocks=dense_blocks,
             verbose=verbose,
+            topk_ratio=topk_ratio,
         )
 
         m = model.clone()
