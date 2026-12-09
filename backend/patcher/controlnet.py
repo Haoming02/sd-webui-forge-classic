@@ -6,7 +6,6 @@ import torch
 from backend import memory_management, state_dict, utils
 from backend.logging import setup_logger
 from backend.misc import image_resize
-from backend.nn.cnets import cldm, t2i_adapter
 from backend.operations import (
     ForgeOperations,
     ForgeWeights,
@@ -417,6 +416,8 @@ class ControlLora(ControlNet):
         self.global_average_pooling = global_average_pooling
 
     def pre_run(self, model, percent_to_timestep_function):
+        from backend.nn.cnets import cldm
+
         super().pre_run(model, percent_to_timestep_function)
         controlnet_config = model.diffusion_model.config.copy()
         controlnet_config.pop("out_channels")
@@ -538,6 +539,8 @@ class T2IAdapter(ControlBase):
 
 
 def load_t2i_adapter(t2i_data):
+    from backend.nn.cnets import t2i_adapter
+
     if "adapter" in t2i_data:
         t2i_data = t2i_data["adapter"]
     if "adapter.body.0.resnets.0.block1.weight" in t2i_data:  # diffusers format
