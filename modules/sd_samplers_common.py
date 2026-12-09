@@ -56,32 +56,29 @@ def setup_img2img_steps(p, steps=None):
 approximation_indexes = {"Full": 0, "Approx NN": 1, "RGB": 2, "TAESD": 3}
 
 
-def taesd_decode(mdl: "sd_vae_taesd.TAESDDecoder", sample: torch.Tensor, tile: int = 64) -> torch.Tensor:
+def taesd_decode(mdl: "sd_vae_taesd.TAESDDecoder", sample: torch.Tensor) -> torch.Tensor:
     """
     Decode the latent with TAESD;
     if the full-size decode would not fit in the free VRAM, perform tiled decoding instead
     """
-    if sample.ndim != 4 or not isinstance(mdl, sd_vae_taesd.TAESDDecoder) or mdl.latent_channels == 32:
+    if not isinstance(mdl, sd_vae_taesd.TAESDDecoder) or mdl.latent_channels == 32:
         return mdl(sample).detach().mul_(2).sub_(1)  # 128-channel TAESD uses GroupNorm (i.e. does not tile)
-
-    B, _, H, W = sample.shape
-    if H <= tile and W <= tile:
-        return mdl(sample).detach().mul_(2).sub_(1)
 
     memory_required = lambda h, w: 3 * 64 * B * (h * 8) * (w * 8) * memory_management.dtype_size(sample.dtype)
     free_memory = memory_management.get_free_memory(sample.device)
 
+    B, _, H, W = sample.shape
     if memory_required(H, W) < free_memory:
         return mdl(sample).detach().mul_(2).sub_(1)
 
     tile = min(H, W)
-    overlap = max(round(tile / 3 / 4) * 4, 20)
+    overlap = max(round(tile / 12) * 4, 20)
 
     while True:
         if memory_required(tile + 2 * overlap, tile + 2 * overlap) < free_memory:
             break
         tile = round(tile * 0.45) * 2
-        overlap = max(round(tile / 3 / 4) * 4, 20)
+        overlap = max(round(tile / 12) * 4, 20)
         if tile <= overlap:
             return None
 
