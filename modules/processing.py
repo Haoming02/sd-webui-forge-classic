@@ -427,6 +427,7 @@ class StableDiffusionProcessing:
             opts.sdxl_crop_left,
             opts.sdxl_crop_top,
             opts.emphasis,
+            opts.moss_do_reference if args.dynamic_args.moss and self.sd_model.has_vision else None,
             hash_tensor(self.init_latent) if isinstance(self, StableDiffusionProcessingImg2Img) else None,
         )
 

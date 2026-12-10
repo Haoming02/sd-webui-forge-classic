@@ -76,6 +76,7 @@ parser.add_argument("--expandable-segments", action="store_true", help="improve 
 
 parser.add_argument("--fast-fp8", action="store_true", help="torch._scaled_mm")
 parser.add_argument("--fast-fp16", action="store_true", help="torch.backends.cuda.matmul.allow_fp16_accumulation")
+parser.add_argument("--fast-fp16-excl-bf16", action="store_true", help="allow_fp16_accumulation (prevent RAM spike by not casting bf16 models)")
 parser.add_argument("--autotune", action="store_true", help="torch.backends.cudnn.benchmark")
 
 parser.add_argument("--mmap-torch-files", action="store_true", help="Use mmap when loading ckpt/pt files")

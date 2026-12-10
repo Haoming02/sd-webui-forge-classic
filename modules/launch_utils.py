@@ -347,13 +347,13 @@ y = x.mul(2.0).cpu()
     if os.name == "nt":
         sage_package = os.environ.get("SAGE_PACKAGE", f"https://huggingface.co/ussoewwin/Sage-Attention-built-for-Windows/resolve/main/sageattention-{ver_SAGE}.post6%2B{ver_CUDA}torch{ver_TORCH}-{ver_PY}-{ver_PY}-win_amd64.whl")
         flash_package = os.environ.get("FLASH_PACKAGE", f"https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v1.6.1/flash_attn-{ver_FLASH}+{ver_CUDA}torch{v_TORCH}-{ver_PY}-{ver_PY}-win_amd64.whl")
-        triton_package = os.environ.get("TRITION_PACKAGE", f"triton-windows<{ver_TRITON}")
+        triton_package = os.environ.get("TRITION_PACKAGE", f'"triton-windows<{ver_TRITON}"')
         nunchaku_package = os.environ.get("NUNCHAKU_PACKAGE", f"https://huggingface.co/ussoewwin/nunchaku-built-on-cu134/blob/main/nunchaku-{ver_NUNCHAKU}.dev20261031%2B{v_CUDA}torch{v_TORCH}-{ver_PY}-{ver_PY}-win_amd64.whl")
 
     else:
         sage_package = os.environ.get("SAGE_PACKAGE", f"sageattention=={ver_SAGE}")
         flash_package = os.environ.get("FLASH_PACKAGE", f"https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v1.5.0/flash_attn-{ver_FLASH}+{ver_CUDA}torch{v_TORCH}-{ver_PY}-{ver_PY}-linux_x86_64.whl")
-        triton_package = os.environ.get("TRITION_PACKAGE", f"triton<{ver_TRITON}")
+        triton_package = os.environ.get("TRITION_PACKAGE", f'"triton<{ver_TRITON}"')
         nunchaku_package = os.environ.get("NUNCHAKU_PACKAGE", f"https://huggingface.co/ussoewwin/nunchaku-built-on-cu134/blob/main/nunchaku-{ver_NUNCHAKU}.dev20261031%2B{v_CUDA}torch{v_TORCH}-{ver_PY}-{ver_PY}-linux_x86_64.whl")
 
     if args.xformers and (not is_installed("xformers") or args.reinstall_xformers):

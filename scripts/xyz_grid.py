@@ -410,6 +410,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
             processed_result.all_seeds = [None] * list_size
             processed_result.infotexts = [None] * list_size
             processed_result.index_of_first_image = 1
+            processed_result.extra_images = []
 
         idx = index(ix, iy, iz)
         if processed.images:
@@ -418,6 +419,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
             processed_result.all_prompts[idx] = processed.prompt
             processed_result.all_seeds[idx] = processed.seed
             processed_result.infotexts[idx] = processed.infotexts[0]
+            processed_result.extra_images.extend(processed.extra_images)
         else:
             cell_mode = "P"
             cell_size = (processed_result.width, processed_result.height)
@@ -824,6 +826,9 @@ class Script(scripts.Script):
                 return Processed(p, [], p.seed, "")
 
             pc = copy(p)
+            pc.extra_result_images = []
+            pc.latents_after_sampling = []
+            pc.pixels_after_sampling = []
             pc.styles = pc.styles[:]
             pc.override_settings = p.override_settings.copy()
             pc.is_xyz_pass = True

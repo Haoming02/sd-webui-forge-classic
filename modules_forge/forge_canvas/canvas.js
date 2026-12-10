@@ -562,7 +562,7 @@ class ForgeCanvas {
             ctx.stroke();
             ctx.restore();
 
-            ctx.globalCompositeOperation = "source-over";
+            ctx.globalCompositeOperation = "lighter";
             ctx.globalAlpha = drawingAlpha / 100.0;
             ctx.stroke();
             return;
