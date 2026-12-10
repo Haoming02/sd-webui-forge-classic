@@ -478,11 +478,10 @@ def configure_comfy_reference(comfy_home: Path):
         sys.argv.extend([ref.arg_name, str(target_path.absolute())])
 
 
-def _configure_yaml(base: str, config: str | list, arg: str):
+def _configure_yaml(base: str, config: str | list[str], arg: str):
     if config is None:
         return
-    if isinstance(config, str):
-        # ComfyUI allows several folders in one entry, one per line
+    elif isinstance(config, str):
         config = config.splitlines()
 
     assert isinstance(config, list)
@@ -504,9 +503,9 @@ def configure_comfy_yaml(comfy_yaml: Path):
         configs: dict[str, dict[str, os.PathLike]] = yaml.safe_load(file)
 
     for config in (configs or {}).values():
-        if not config:
+        if not (base := config.get("base_path", "")):
             continue
-        base = config.get("base_path", "")
+
         _configure_yaml(base, config.get("checkpoints", None), "--ckpt-dirs")
         _configure_yaml(base, config.get("diffusion_models", None), "--ckpt-dirs")
         _configure_yaml(base, config.get("unet", None), "--ckpt-dirs")
