@@ -482,11 +482,14 @@ def _configure_yaml(base: str, config: str | list, arg: str):
     if config is None:
         return
     if isinstance(config, str):
-        config = [config]
+        # ComfyUI allows several folders in one entry, one per line
+        config = config.splitlines()
 
     assert isinstance(config, list)
 
     for folder in config:
+        if not folder.strip():
+            continue
         path = os.path.abspath(os.path.normpath(os.path.join(base, folder)))
         if os.path.isdir(path):
             sys.argv.extend([arg, str(path)])
@@ -500,7 +503,9 @@ def configure_comfy_yaml(comfy_yaml: Path):
     with open(comfy_yaml, "r", encoding="utf-8") as file:
         configs: dict[str, dict[str, os.PathLike]] = yaml.safe_load(file)
 
-    for config in configs.values():
+    for config in (configs or {}).values():
+        if not config:
+            continue
         base = config.get("base_path", "")
         _configure_yaml(base, config.get("checkpoints", None), "--ckpt-dirs")
         _configure_yaml(base, config.get("diffusion_models", None), "--ckpt-dirs")
