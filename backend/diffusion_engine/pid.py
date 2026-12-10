@@ -37,6 +37,7 @@ class PiD(ForgeDiffusionEngine):
         vae = VAE(model=ae, is_wan=is_wan, is_flux2=is_flux2)
 
         k_predictor = self._get_predictor()
+        self._set_scheduler(vae, huggingface_components["scheduler"])
 
         unet = UnetPatcher.from_model(model=huggingface_components["transformer"], diffusers_scheduler=None, k_predictor=k_predictor, config=estimated_config)
 

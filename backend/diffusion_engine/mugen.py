@@ -23,6 +23,8 @@ class Mugen(ForgeDiffusionEngine):
         vae = VAE(model=huggingface_components["vae"], is_mugen=True)
 
         k_predictor = self._get_predictor()
+        self._set_scheduler(vae, huggingface_components["scheduler"])
+
         unet = UnetPatcher.from_model(model=huggingface_components["unet"], diffusers_scheduler=None, k_predictor=k_predictor, config=estimated_config)
 
         self.text_processing_engine_l = ClipEngine(
@@ -57,7 +59,6 @@ class Mugen(ForgeDiffusionEngine):
         self.forge_objects_original = self.forge_objects.shallow_copy()
         self.forge_objects_after_applying_lora = self.forge_objects.shallow_copy()
 
-        # WebUI Legacy
         self.is_sdxl = True
         self.use_shift = True
 

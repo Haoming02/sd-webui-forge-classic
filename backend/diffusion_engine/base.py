@@ -1,17 +1,21 @@
 from abc import abstractmethod
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from diffusers import SchedulerMixin
+
     from backend.patcher.clip import CLIP
     from backend.patcher.unet import UnetPatcher
     from backend.patcher.vae import VAE
     from modules_forge.packages.huggingface_guess.model_list import BASE
 
 import torch
+from diffusers import FlowMatchEulerDiscreteScheduler
 from safetensors.torch import save_file
 
 from backend import memory_management, utils
-from backend.args import dynamic_args
+from backend.args import args, dynamic_args
 from backend.misc.image_resize import resize_reference
 from backend.modules.k_prediction import PredictionDiscreteFlow, PredictionFlux
 
@@ -51,12 +55,23 @@ class ForgeDiffusionEngine:
 
         self.ini_latent: "torch.Tensor" = None  # image from img2img input
         self.ref_latents: list["torch.Tensor"] = []  # images from ImageStitch
+        self._sampling: "Sampling" = None
 
     def _get_predictor(self) -> PredictionDiscreteFlow | PredictionFlux:
         if self.model_config.model_type.name == "FLOW":
             return PredictionDiscreteFlow(self.model_config)
         else:
             return PredictionFlux(self.model_config)
+
+    def _set_scheduler(self, vae: "VAE", scheduler: "SchedulerMixin"):
+        if isinstance(scheduler, FlowMatchEulerDiscreteScheduler):
+            self._sampling = Sampling(
+                vae.downscale_ratio if isinstance(vae.downscale_ratio, int) else 8,
+                scheduler.base_shift,
+                scheduler.max_shift,
+                scheduler.base_image_seq_len,
+                scheduler.max_image_seq_len,
+            )
 
     def set_clip_skip(self, clip_skip):
         pass
@@ -136,11 +151,16 @@ class ForgeDiffusionEngine:
         else:
             self.ini_latent = reference
 
-    def set_shift(self, shift: float, *args, **kwargs):
+    def set_shift(self, shift: float, width: int, height: int) -> float:
         if not self.use_shift:
-            return
+            return None
+
+        if args.automatic_shift and self._sampling is not None:
+            shift = self._sampling.calculate_shift(width, height)
+
         self.forge_objects.unet.model.predictor.set_parameters(shift=shift)
         memory_management.logger.debug(f"Shift: {shift}")
+        return shift
 
     def save_unet(self, filename: str) -> str:
         sd = utils.get_state_dict_after_quant(self.forge_objects.unet.model.diffusion_model)
@@ -156,3 +176,16 @@ class ForgeDiffusionEngine:
 
         save_file(sd, filename)
         return filename
+
+
+@dataclass
+class Sampling:
+    ratio: int
+    base_shift: float
+    max_shift: float
+    base_image_seq_len: int
+    max_image_seq_len: int
+
+    def calculate_shift(self, width: int, height: int) -> float:
+        seq_len = width * height / (self.ratio * self.ratio)
+        return self.base_shift + (self.max_shift - self.base_shift) * (seq_len - self.base_shift) / (self.max_image_seq_len - self.base_image_seq_len)

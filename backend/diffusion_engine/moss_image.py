@@ -33,6 +33,7 @@ class MOSSImage(ForgeDiffusionEngine):
         vae = VAE(model=huggingface_components["vae"], is_flux2=True)
 
         k_predictor = self._get_predictor()
+        self._set_scheduler(vae, huggingface_components["scheduler"])
 
         unet = UnetPatcher.from_model(model=huggingface_components["transformer"], diffusers_scheduler=None, k_predictor=k_predictor, config=estimated_config)
 
