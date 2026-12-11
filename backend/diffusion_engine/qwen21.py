@@ -30,6 +30,7 @@ class QwenImage21(ForgeDiffusionEngine):
         vae = VAE(model=huggingface_components["vae"], is_qwen21=True)
 
         k_predictor = self._get_predictor()
+        self._set_scheduler(vae, huggingface_components["scheduler"])
 
         unet = UnetPatcher.from_model(model=huggingface_components["transformer"], diffusers_scheduler=None, k_predictor=k_predictor, config=estimated_config)
 
@@ -42,14 +43,7 @@ class QwenImage21(ForgeDiffusionEngine):
         self.forge_objects_original = self.forge_objects.shallow_copy()
         self.forge_objects_after_applying_lora = self.forge_objects.shallow_copy()
 
-    def set_shift(self, shift: float, width: int, height: int):
-        seq_len = width * height / (16 * 16)
-
-        # shift = base_shift + (max_shift - base_shift) * (sequence_length - base_image_seq_len) / (max_image_seq_len - base_image_seq_len)
-        shift = 0.5 + (0.9 - 0.5) * (seq_len - 256) / (8192 - 256)
-
-        self.forge_objects.unet.model.predictor.set_parameters(shift=shift)
-        memory_management.logger.debug(f"Shift: {shift}")
+        self.use_shift = True
 
     def _get_references(self) -> list[torch.Tensor]:
         _references = [*self.ref_latents]

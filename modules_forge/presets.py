@@ -1,4 +1,18 @@
+import json
+import logging
+import os
+from dataclasses import asdict, dataclass
 from enum import Enum
+from typing import Optional
+
+from backend.logging import setup_logger
+from modules.paths_internal import presets_dir
+
+logger = logging.getLogger("presets")
+setup_logger(logger)
+
+_PRESET_SET = False
+_registered_presets: dict[str, dict] = {}
 
 
 class PresetArch(Enum):
@@ -18,243 +32,175 @@ class PresetArch(Enum):
 
     @staticmethod
     def choices() -> list[str]:
-        return [preset.name for preset in PresetArch]
+        return [member.name for member in PresetArch] + list(_registered_presets.keys())
+
+    @staticmethod
+    def builtin_choices() -> list[str]:
+        return [member.name for member in PresetArch]
 
 
-SAMPLERS = {
-    PresetArch.sd: "Euler a",
-    PresetArch.xl: "Euler a",
-    PresetArch.flux: "Euler",
-    PresetArch.klein: "Euler",
-    PresetArch.qwen: "LCM",
-    PresetArch.lumina: "Res Multistep",
-    PresetArch.zit: "Euler",
-    PresetArch.wan: "Euler",
-    PresetArch.anima: "ER SDE",
-    PresetArch.pid: "LCM",
-    PresetArch.krea: "Euler",
-    PresetArch.qwen21: "Euler",
-    PresetArch.moss: "Euler",
-}
+def register_arch(arch: str, preset: "dict | Preset"):
+    """
+    Register an additional architecture and its Preset from an extension
 
-SCHEDULERS = {
-    PresetArch.sd: "Automatic",
-    PresetArch.xl: "Automatic",
-    PresetArch.flux: "Beta",
-    PresetArch.klein: "Beta",
-    PresetArch.qwen: "Normal",
-    PresetArch.lumina: "Simple",
-    PresetArch.zit: "Beta",
-    PresetArch.wan: "Simple",
-    PresetArch.anima: "Beta",
-    PresetArch.pid: "Simple",
-    PresetArch.krea: "Simple",
-    PresetArch.qwen21: "Simple",
-    PresetArch.moss: "Simple",
-}
+    Registered architectures are included in `PresetArch.choices()` and in `load_presets()`
 
-STEPS = {
-    PresetArch.sd: 32,
-    PresetArch.xl: 24,
-    PresetArch.flux: 20,
-    PresetArch.klein: 4,
-    PresetArch.qwen: 8,
-    PresetArch.lumina: 32,
-    PresetArch.zit: 9,
-    PresetArch.wan: 4,
-    PresetArch.anima: 32,
-    PresetArch.pid: 4,
-    PresetArch.krea: 8,
-    PresetArch.qwen21: 32,
-    PresetArch.moss: 50,
-}
+    Call this function in `modules.script_callbacks.on_ui_settings`
+    """
+    if _PRESET_SET:
+        raise RuntimeError("Cannot register architecture after forge_main_entry")
 
-CFG = {
-    PresetArch.sd: 6.0,
-    PresetArch.xl: 4.5,
-    PresetArch.flux: 1.0,
-    PresetArch.klein: 1.0,
-    PresetArch.qwen: 1.0,
-    PresetArch.lumina: 4.0,
-    PresetArch.zit: 1.0,
-    PresetArch.wan: 1.0,
-    PresetArch.anima: 4.0,
-    PresetArch.pid: 1.0,
-    PresetArch.krea: 1.0,
-    PresetArch.qwen21: 2.5,
-    PresetArch.moss: 3.0,
-}
+    assert (arch := arch.strip())
+    if arch in PresetArch.builtin_choices() or arch in _registered_presets:
+        raise ValueError(f'Architecture "{arch}" is already registered...')
 
-DISTILL = {
-    PresetArch.flux: 3.0,
-}
+    if isinstance(preset, dict):
+        assert preset["arch"] == arch
+    else:
+        assert isinstance(preset, Preset) and preset.arch == arch
+        preset = asdict(preset)
 
-SHIFT = {
-    PresetArch.xl: -9.0,
-    PresetArch.lumina: 6.0,
-    PresetArch.zit: 9.0,
-    PresetArch.wan: 5.0,
-    PresetArch.anima: 3.0,
-    PresetArch.pid: -1.5,
-    PresetArch.krea: -1.15,
-    PresetArch.moss: 5.0,
-}
-
-FRAMES = {
-    PresetArch.wan.name: 16,
-}
+    _registered_presets[arch] = preset
 
 
-def use_distill(arch: str) -> bool:
-    return arch in [preset.name for preset in DISTILL.keys()]
+@dataclass
+class Sampling:
+    sampler: str
+    scheduler: str
+    step: int
+    cfg: float
+    width: int
+    height: int
+    batch_size: Optional[int] = 1
+    dcfg: Optional[float] = 1.0
+    shift: Optional[float] = 1.0
 
 
-def use_shift(arch: str) -> bool:
-    return arch in [preset.name for preset in SHIFT.keys()]
+@dataclass
+class Preset:
+    name: str
+    arch: str
+    t2i: Sampling
+    hr: Sampling
+    i2i: Sampling
+    distill: Optional[bool] = False
+    shift: Optional[bool] = False
+    fps: Optional[int] = 0
+
+    def __post_init__(self):
+        for field in ("t2i", "hr", "i2i"):
+            if isinstance(value := getattr(self, field), dict):
+                setattr(self, field, Sampling(**value))
 
 
-def is_video(arch: str) -> int:
-    return FRAMES.get(arch, 1)
+def load_presets(disabled: set[str], *, log: bool = True, main: bool = False) -> tuple[dict[str, "Preset"], dict[str, "Preset"]]:
 
+    def load_json(filename: str, default: type) -> list | dict:
+        if not os.path.isfile((path := os.path.join(presets_dir, filename))):
+            return default()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            logger.error(f'Failed to load "{path}":\n{e}')
+            return default()
 
-def register(options_templates: dict):
-    from gradio import Dropdown, Slider
+    # 1. Built-In Presets ; should not be modified except for upstream updates
+    builtin_presets: list[dict] = load_json("builtin.json", list)
 
-    from modules.options import OptionInfo, OptionRow, options_section
-    from modules.shared_items import list_samplers, list_schedulers
-    from modules.shared import cmd_opts
-
-    for arch in PresetArch:
-        name = arch.name
-
-        if name in cmd_opts.disable_preset:
-            continue
-
-        options_templates.update(
-            options_section(
-                (None, "Forge Hidden Options"),
-                {
-                    f"forge_checkpoint_{name}": OptionInfo(None),
-                    f"forge_additional_modules_{name}": OptionInfo([]),
-                    f"forge_unet_storage_dtype_{name}": OptionInfo("Automatic"),
-                },
-            )
+    if not all(
+        (
+            isinstance(builtin_presets, list),
+            all(isinstance(preset, dict) for preset in builtin_presets),
+            all(preset["arch"] in PresetArch.builtin_choices() for preset in builtin_presets),
         )
+    ):
+        raise ValueError("Invalid Built-In Presets...")
 
-        sampler, scheduler = SAMPLERS[arch], SCHEDULERS[arch]
+    # 2. Override Presets ; modified and/or renamed built-in presets, override default entries
+    overrides: dict[str, dict] = load_json("overrides.json", dict)
 
-        options_templates.update(
-            options_section(
-                (f"ui_{name}", name.upper(), "presets"),
-                {
-                    f"{name}_t2i_ss1": OptionRow(),
-                    f"{name}_t2i_sampler": OptionInfo(sampler, "txt2img Sampler", Dropdown, lambda: {"choices": [x.name for x in list_samplers()], "allow_custom_value": True}),
-                    f"{name}_t2i_scheduler": OptionInfo(scheduler, "txt2img Scheduler", Dropdown, lambda: {"choices": list_schedulers(), "allow_custom_value": True}),
-                    f"{name}_t2i_ss0": OptionRow(),
-                    f"{name}_i2i_ss1": OptionRow(),
-                    f"{name}_i2i_sampler": OptionInfo(sampler, "img2img Sampler", Dropdown, lambda: {"choices": [x.name for x in list_samplers()], "allow_custom_value": True}),
-                    f"{name}_i2i_scheduler": OptionInfo(scheduler, "img2img Scheduler", Dropdown, lambda: {"choices": list_schedulers(), "allow_custom_value": True}),
-                    f"{name}_i2i_ss0": OptionRow(),
-                },
-            )
+    if not all(
+        (
+            isinstance(overrides, dict),
+            all(isinstance(k, str) and isinstance(v, dict) for k, v in overrides.items()),
+            all(arch in PresetArch.builtin_choices() for arch in overrides.keys()),
         )
+    ):
+        raise ValueError("Invalid Override Presets...")
 
-        step = STEPS[arch]
+    # 3. Registry
+    all_presets: dict[str, "Preset"] = {}
+    defaults: dict[str, "Preset"] = {}
+    loaded: set[str] = set()
 
-        options_templates.update(
-            options_section(
-                (f"ui_{name}", name.upper(), "presets"),
-                {
-                    f"{name}_steps1": OptionRow(),
-                    f"{name}_t2i_step": OptionInfo(step, "txt2img Steps", Slider, {"minimum": 0, "maximum": 150, "step": 1}),
-                    f"{name}_t2i_hr_step": OptionInfo(step, "txt2img Hires. Steps", Slider, {"minimum": 0, "maximum": 150, "step": 1}),
-                    f"{name}_i2i_step": OptionInfo(step, "img2img Steps", Slider, {"minimum": 0, "maximum": 150, "step": 1}),
-                    f"{name}_steps0": OptionRow(),
-                },
-            )
-        )
+    def add_preset(preset: dict, *, is_override: bool = False):
+        if not isinstance(preset, dict):
+            logger.error(f"Skipping non-dict Preset:\n{preset!r}")
+            return
 
-        cfg = CFG[arch]
+        if not (name := str(preset.get("name", "")).strip()):
+            logger.error(f"Skipping no-name Preset:\n{preset!r}")
+            return
 
-        options_templates.update(
-            options_section(
-                (f"ui_{name}", name.upper(), "presets"),
-                {
-                    f"{name}_cfg1": OptionRow(),
-                    f"{name}_t2i_cfg": OptionInfo(cfg, "txt2img CFG", Slider, {"minimum": 0, "maximum": 24, "step": 0.5}),
-                    f"{name}_t2i_hr_cfg": OptionInfo(cfg, "txt2img Hires. CFG", Slider, {"minimum": 0, "maximum": 24, "step": 0.5}),
-                    f"{name}_i2i_cfg": OptionInfo(cfg, "img2img CFG", Slider, {"minimum": 0, "maximum": 24, "step": 0.5}),
-                    f"{name}_cfg0": OptionRow(),
-                },
-            )
-        )
+        if (arch := str(preset.get("arch", "")).strip()) not in PresetArch.choices():
+            logger.error(f'Skipping Preset "{name}": unknown architecture "{arch}"...')
+            return
 
-        if (distill := DISTILL.get(arch, None)) is not None:
-            options_templates.update(
-                options_section(
-                    (f"ui_{name}", name.upper(), "presets"),
-                    {
-                        f"{name}_dcfg1": OptionRow(),
-                        f"{name}_t2i_dcfg": OptionInfo(distill, "txt2img Distilled CFG", Slider, {"minimum": 1, "maximum": 24, "step": 0.5}),
-                        f"{name}_t2i_hr_dcfg": OptionInfo(distill, "txt2img Hires. Distilled CFG", Slider, {"minimum": 1, "maximum": 24, "step": 0.5}),
-                        f"{name}_i2i_dcfg": OptionInfo(distill, "img2img Distilled CFG", Slider, {"minimum": 1, "maximum": 24, "step": 0.5}),
-                        f"{name}_dcfg0": OptionRow(),
-                    },
-                )
-            )
+        if name in loaded and not is_override:
+            logger.error(f'Skipping Preset "{name}": duplicated name...')
+            return
 
-        if (shift := SHIFT.get(arch, None)) is not None:
-            options_templates.update(
-                options_section(
-                    (f"ui_{name}", name.upper(), "presets"),
-                    {
-                        f"{name}_show_shift": OptionInfo((shift > 0.0), "Display Shift Slider"),
-                        f"{name}_dcfg1": OptionRow(),
-                        f"{name}_t2i_dcfg": OptionInfo(abs(shift), "txt2img Shift", Slider, {"minimum": 1, "maximum": 24, "step": 0.5}),
-                        f"{name}_t2i_hr_dcfg": OptionInfo(abs(shift), "txt2img Hires. Shift", Slider, {"minimum": 1, "maximum": 24, "step": 0.5}),
-                        f"{name}_i2i_dcfg": OptionInfo(abs(shift), "img2img Shift", Slider, {"minimum": 1, "maximum": 24, "step": 0.5}),
-                        f"{name}_dcfg0": OptionRow(),
-                    },
-                )
-            )
+        if arch in disabled:
+            return
 
-        if (fps := FRAMES.get(arch.name, 1)) > 1:
-            options_templates.update(
-                options_section(
-                    (f"ui_{name}", name.upper(), "presets"),
-                    {
-                        f"{name}_batch1": OptionRow(),
-                        f"{name}_t2i_batch_size": OptionInfo(1, "txt2img Frames", Slider, {"minimum": 1, "maximum": fps * 15 + 1, "step": fps}),
-                        f"{name}_i2i_batch_size": OptionInfo(1, "img2img Frames", Slider, {"minimum": 1, "maximum": fps * 15 + 1, "step": fps}),
-                        f"{name}_batch0": OptionRow(),
-                    },
-                )
-            )
+        try:
+            preset = Preset(**{**preset, "name": name, "arch": arch})
+        except Exception as e:
+            logger.error(f'Failed to load Preset "{name}":\n{e}')
+            return
+
+        all_presets[name] = preset
+        loaded.add(name)
+
+    for preset in builtin_presets:
+        arch = preset["arch"]
+        if (override := overrides.get(arch, None)) is not None:
+            add_preset(override)
         else:
-            options_templates.update(
-                options_section(
-                    (f"ui_{name}", name.upper(), "presets"),
-                    {
-                        f"{name}_batch1": OptionRow(),
-                        f"{name}_t2i_batch_size": OptionInfo(1, "txt2img Batch Size", Slider, {"minimum": 1, "maximum": 8, "step": 1}),
-                        f"{name}_i2i_batch_size": OptionInfo(1, "img2img Batch Size", Slider, {"minimum": 1, "maximum": 8, "step": 1}),
-                        f"{name}_batch0": OptionRow(),
-                    },
-                )
-            )
+            add_preset(preset)
 
-        options_templates.update(
-            options_section(
-                (f"ui_{name}", name.upper(), "presets"),
-                {
-                    f"{name}_t2i_dim1": OptionRow(),
-                    f"{name}_t2i_width": OptionInfo(0, "txt2img Width", Slider, {"minimum": 0, "maximum": 2048, "step": 64}),
-                    f"{name}_i2i_width": OptionInfo(0, "img2img Width", Slider, {"minimum": 0, "maximum": 2048, "step": 64}),
-                    f"{name}_t2i_dim0": OptionRow(),
-                    f"{name}_i2i_dim1": OptionRow(),
-                    f"{name}_t2i_height": OptionInfo(0, "txt2img Height", Slider, {"minimum": 0, "maximum": 2048, "step": 64}),
-                    f"{name}_i2i_height": OptionInfo(0, "img2img Height", Slider, {"minimum": 0, "maximum": 2048, "step": 64}),
-                    f"{name}_i2i_dim0": OptionRow(),
-                },
-            )
-        )
+    for preset in _registered_presets.values():
+        add_preset(preset)
+
+    defaults.update({p.arch: p for p in all_presets.values()})
+    extension_names = {p["name"].strip() for p in _registered_presets.values()}
+
+    # 4. User Presets ; newly added presets / modified Extension presets
+    user_presets: list[dict] = load_json("user.json", list)
+
+    if isinstance(user_presets, dict):
+        user_presets = [user_presets]
+
+    if not (isinstance(user_presets, list) and all(isinstance(preset, dict) for preset in user_presets)):
+        logger.error('Invalid "user.json": expected a list of presets...')
+        user_presets = []
+
+    for preset in user_presets:
+        name = str(preset.get("name", "")).strip()
+        add_preset(preset, is_override=name in extension_names)
+
+    if log:
+        logger.info(f"Loaded {len(all_presets)} UI Presets")
+
+    if main:
+        global _PRESET_SET
+        _PRESET_SET = True
+
+    return defaults, all_presets
+
+
+def reset_registration():
+    global _PRESET_SET
+    _PRESET_SET = False
+    _registered_presets.clear()

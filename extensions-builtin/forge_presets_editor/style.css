@@ -1,0 +1,11 @@
+#_internal_preset_editor>div.styler>div.gradio-markdown {
+    margin-top: 2.5em;
+}
+
+#_internal_preset_editor_main_row {
+    gap: 2em;
+}
+
+#_internal_preset_editor_main_row .gradio-checkbox {
+    padding-top: 2.5em !important;
+}

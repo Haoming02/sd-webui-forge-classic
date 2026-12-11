@@ -27,6 +27,7 @@ class Flux2(ForgeDiffusionEngine):
         vae = VAE(model=huggingface_components["vae"], is_flux2=True)
 
         k_predictor = self._get_predictor()
+        self._set_scheduler(vae, huggingface_components["scheduler"])
 
         unet = UnetPatcher.from_model(model=huggingface_components["transformer"], diffusers_scheduler=None, k_predictor=k_predictor, config=estimated_config)
 
@@ -38,6 +39,8 @@ class Flux2(ForgeDiffusionEngine):
         self.forge_objects = ForgeObjects(unet=unet, clip=clip, vae=vae, clipvision=None)
         self.forge_objects_original = self.forge_objects.shallow_copy()
         self.forge_objects_after_applying_lora = self.forge_objects.shallow_copy()
+
+        self.use_shift = True
 
     @torch.inference_mode()
     def get_learned_conditioning(self, prompt: "SdConditioning"):
