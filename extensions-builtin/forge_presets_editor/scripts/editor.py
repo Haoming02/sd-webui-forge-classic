@@ -17,10 +17,10 @@ from modules_forge.presets import Preset, PresetArch, load_presets
 def editor_ui(*args, **kwargs):
     SAMPLING = ("txt2img", "txt2img Hires. Fix", "img2img")
 
-    ALL_SAMPLERS = list_samplers()
-    ALL_SCHEDULERS = list_schedulers()
-    ARCHITECTURES = sorted(PresetArch.choices()) if cmd_opts.sort_preset else PresetArch.choices()
-    BUILTIN_ARCHITECTURES = sorted(PresetArch.builtin_choices()) if cmd_opts.sort_preset else PresetArch.builtin_choices()
+    ALL_SAMPLERS: list[str] = [x.name for x in list_samplers()]
+    ALL_SCHEDULERS: list[str] = list_schedulers()
+    ARCHITECTURES: list[str] = sorted(PresetArch.choices()) if cmd_opts.sort_preset else PresetArch.choices()
+    BUILTIN_ARCHITECTURES: list[str] = sorted(PresetArch.builtin_choices()) if cmd_opts.sort_preset else PresetArch.builtin_choices()
 
     DEFAULTS: dict[str, Preset] = {}
     ALL_PRESETS: dict[str, Preset] = {}
