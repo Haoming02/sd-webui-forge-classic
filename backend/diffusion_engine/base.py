@@ -188,4 +188,4 @@ class Sampling:
 
     def calculate_shift(self, width: int, height: int) -> float:
         seq_len = width * height / (self.ratio * self.ratio)
-        return self.base_shift + (self.max_shift - self.base_shift) * (seq_len - self.base_shift) / (self.max_image_seq_len - self.base_image_seq_len)
+        return self.base_shift + (self.max_shift - self.base_shift) * (seq_len - self.base_image_seq_len) / (self.max_image_seq_len - self.base_image_seq_len)
