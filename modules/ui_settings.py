@@ -329,6 +329,15 @@ class UiSettings:
                     show_progress=False,
                 )
 
+        preview_use_percent: gr.components.Checkbox = self.component_dict["use_live_previews_percent"]
+        preview_use_percent.change(
+            fn=lambda use_percent: [gr.update(visible=not use_percent), gr.update(visible=use_percent)],
+            inputs=[preview_use_percent],
+            outputs=[self.component_dict["show_progress_every_n_steps"], self.component_dict["show_progress_every_n_percent"]],
+            show_progress=False,
+            queue=False,
+        )
+
         text_set_checkpoint = gr.Textbox("", elem_id="change_checkpoint_text", visible=False)
         text_set_modules = gr.Textbox("", elem_id="change_modules_text", visible=False)
         button_set_checkpoint = gr.Button("Change Models", elem_id="change_checkpoint", visible=False)

@@ -472,7 +472,6 @@ class Sampler:
             raise InterruptedException
 
         state.sampling_step = step
-        state.preview_step = step + 1
         state.set_current_image()
         shared.total_tqdm.update()
 
@@ -481,7 +480,6 @@ class Sampler:
         self.model_wrap_cfg.total_steps = self.config.total_steps(steps)
         state.sampling_steps = steps
         state.sampling_step = 0
-        state.preview_step = 0
 
         try:
             return func()
