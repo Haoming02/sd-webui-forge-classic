@@ -550,7 +550,7 @@ def dump_sysinfo():
     return filename
 
 
-VERSION_UID: Final[str] = "PY313"
+VERSION_UID: Final[str] = "PRESET+TORCH215"
 
 
 def verify_version():
@@ -579,17 +579,22 @@ def verify_version():
     Y: Final[str] = "\033[0;33m"
     B: Final[str] = "\033[0;36m"
     G: Final[str] = "\033[0;90m"
-    T: Final[str] = " " * 7
+    T: Final[str] = " " * 2
 
-    print("\n\n")
+    print("\n")
     print("=" * w)
 
-    print(f"{Y}ALERT:{R} You are updating from an old version...")
-    print(f"{T}The recent WebUI updates include breaking changes!")
-    print(f"{T}Please perform a {E}clean reinstall{R}! Remember to {B}back up{R} the models!")
-    print(f"{T}{G}(alternatively, simply remove the config.json and ui-config.json files){R}")
+    print(f"{T}{Y}! ALERT !{R}")
+    print(f"{T}You are updating from an older version...")
+    print(f"{T}The recent WebUI update includes breaking changes (e.g. a new Preset system)")
+    print(f"{T}Please perform a {E}clean reinstall{R}!")
+    print(f"{T}Remember to {B}back up{R} the models and outputs!")
+    print(f"{T}{G}(alternatively, delete both the config.json and ui-config.json files){R}")
 
     print("=" * w)
-    print("\n\n")
+    print("\n")
 
-    input("Press Enter to Continue...")
+    if sys.stdin.isatty():
+        input("Press Enter to Continue...")
+
+    raise SystemExit(-1)
