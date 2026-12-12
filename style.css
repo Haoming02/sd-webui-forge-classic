@@ -1835,10 +1835,11 @@ body.resizing .resize-handle {
     margin: auto 2em;
 }
 
-#txt2img_prompt_container.prompt-container-scroll div.gradio-textbox.prompt,
-#img2img_prompt_container.prompt-container-scroll div.gradio-textbox.prompt {
+.prompt-container-scroll .prompt textarea {
     height: 6em;
-    overflow-y: auto !important;
+    overflow-y: auto;
+    resize: vertical;
+    scrollbar-width: thin;
 }
 
 div.xyz_entries {
