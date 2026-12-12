@@ -303,6 +303,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                     state_dict,
                     {
                         "model.language_model.": "model.",
+                        "language_model.": "model.",
                         "model.visual.": "visual.",
                         "lm_head.": "model.lm_head.",
                     },
@@ -500,7 +501,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                         model = model_loader(unet_config)
             else:
                 initial_device = memory_management.unet_initial_load_device(parameters=state_dict_parameters, dtype=storage_dtype)
-                need_manual_cast = storage_dtype != computation_dtype
+                need_manual_cast = storage_dtype != computation_dtype or cls_name == "MiniMaxH3Transformer3DModel"
                 to_args = dict(device=initial_device, dtype=storage_dtype)
 
                 with no_init_weights():
@@ -532,6 +533,21 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
         from backend.loader_gguf import gguf_remapping
 
         asd = gguf_remapping(asd, metadata)
+
+    if "MiniMax" in guess.huggingface_repo:
+        if "dec_in_proj.weight" in asd and "decoder.conv_pre.weight" in asd:
+            prefix = "audio_vae."
+        elif "decoder.x_embedder.weight" in asd and "post_quant_conv.weight" in asd:
+            prefix = vae_key_prefix
+        elif any(k in asd for k in ("model.language_model.embed_tokens.weight", "model.embed_tokens.weight", "language_model.embed_tokens.weight")):
+            prefix = f"{text_encoder_key_prefix}qwen3vl_32b.transformer."
+        else:
+            raise ValueError(f"Unrecognized MiniMax-H3 module: {path}")
+        for k in list(sd):
+            if k.startswith(prefix):
+                del sd[k]
+        sd.update({prefix + k: v for k, v in asd.items()})
+        return sd
 
     #   flux 2
     if "decoder.post_quant_conv.weight" in asd:
@@ -823,7 +839,7 @@ def _load_unet(path: os.PathLike):
     sd, metadata = load_torch_file(path, return_metadata=True)
     sd, metadata = convert_quantization(sd, metadata)
     sd = preprocess_state_dict(sd)
-    guess = huggingface_guess.guess(sd)
+    guess = huggingface_guess.guess(sd, metadata=metadata)
 
     return sd, metadata, guess
 
@@ -836,7 +852,7 @@ def _load_diffuser(path: os.PathLike):
     if (sd := convert_diffusers_mmdit(sd, "")) is None:
         raise ModuleNotFoundError("Failed to recognize model...")
     sd = preprocess_state_dict(sd)
-    guess = huggingface_guess.guess(sd)
+    guess = huggingface_guess.guess(sd, metadata=metadata)
 
     return sd, metadata, guess
 
@@ -877,7 +893,7 @@ def split_state_dict(path: os.PathLike, additional_state_dicts: list[os.PathLike
 
     state_dict = {guess.unet_target: try_filter_state_dict(sd, guess.unet_key_prefix), guess.vae_target: try_filter_state_dict(sd, guess.vae_key_prefix)}
 
-    if "MiniMax" in guess.huggingface_repo:
+    if "MiniMax" in guess.huggingface_repo and "audio_latents_dim" in guess.unet_config:
         state_dict["audio_vae"] = try_filter_state_dict(sd, ["audio_vae."])
 
     sd = guess.process_clip_state_dict(sd)
@@ -928,6 +944,14 @@ def forge_loader(sd: os.PathLike, additional_state_dicts: list[os.PathLike] = No
 
     local_path = os.path.join(HF, repo_name)
     config: dict = DiffusionPipeline.load_config(local_path)
+
+    if "MiniMax" in repo_name:
+        # Modular model indices include a third metadata entry. Forge uses its
+        # flow predictor for both streams and loads just the selected DiT.
+        missing = [name for name, weights in state_dicts.items() if not weights]
+        if missing:
+            raise ValueError(f"Missing MiniMax-H3 modules: {', '.join(missing)}")
+        config = {k: config[k][:2] for k in (*state_dicts, "tokenizer")}
 
     huggingface_components = {}
     for component_name, v in config.items():
