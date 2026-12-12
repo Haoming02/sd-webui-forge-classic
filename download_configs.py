@@ -6,8 +6,7 @@ import shutil
 from huggingface_hub import snapshot_download
 
 PIPELINE_PATHS = [
-    # "Qwen/Qwen-Image-2.1",
-    "OpenMOSS-Team/MOSS-Image-SFT"
+    "MiniMaxAI/MiniMax-H3"
 ]
 
 for pretrained in PIPELINE_PATHS:
