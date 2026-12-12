@@ -18,9 +18,9 @@ along with this program. If not, see https://www.gnu.org/licenses/
 from .detection import model_config_from_unet, unet_prefix_from_state_dict
 
 
-def guess(state_dict):
+def guess(state_dict, metadata=None):
     unet_key_prefix = unet_prefix_from_state_dict(state_dict)
-    if (result := model_config_from_unet(state_dict, unet_key_prefix, use_base_if_no_match=False)) is None:
+    if (result := model_config_from_unet(state_dict, unet_key_prefix, use_base_if_no_match=False, metadata=metadata)) is None:
         raise ModuleNotFoundError("Failed to recognize model...")
     result.unet_key_prefix = [unet_key_prefix]
     result.unet_config.pop("image_model", None)
