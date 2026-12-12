@@ -371,8 +371,6 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 
 - `--disable-preset`: Remove the specified Preset(s) from the dropdown and editor
 - `--sort-preset`: Sort the Preset dropdown alphabetically
-- `--automatic-shift`: Calculate the `Shift` automatically based on generation `Width` and `Height`
-    - override UI value
 
 <br>
 
