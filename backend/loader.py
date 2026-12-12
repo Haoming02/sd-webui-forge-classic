@@ -19,6 +19,7 @@ from backend.diffusion_engine.flux import Flux
 from backend.diffusion_engine.flux2 import Flux2
 from backend.diffusion_engine.krea import Krea2
 from backend.diffusion_engine.lumina import Lumina2
+from backend.diffusion_engine.minimax import MiniMaxH3
 from backend.diffusion_engine.moss_image import MOSSImage
 from backend.diffusion_engine.mugen import Mugen
 from backend.diffusion_engine.pid import PiD
@@ -44,7 +45,7 @@ from backend.utils import (
 )
 from modules_forge.packages.comfy.utils import convert_diffusers_mmdit
 
-possible_models: tuple["ForgeDiffusionEngine"] = (StableDiffusion, StableDiffusionXLRefiner, StableDiffusionXL, Mugen, Chroma, Flux, Flux2, Wan, QwenImage, QwenImage21, Krea2, Lumina2, ZImage, Anima, PiD, MOSSImage)
+possible_models: tuple["ForgeDiffusionEngine"] = (StableDiffusion, StableDiffusionXLRefiner, StableDiffusionXL, Mugen, Chroma, Flux, Flux2, Wan, QwenImage, QwenImage21, Krea2, Lumina2, ZImage, Anima, PiD, MOSSImage, MiniMaxH3)
 
 logger = logging.getLogger("loader")
 setup_logger(logger)
@@ -174,6 +175,34 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
 
             load_state_dict(model, state_dict)
             return model
+        if cls_name == "AutoencoderKLMiniMaxH3":
+            assert isinstance(state_dict, dict) and len(state_dict) > 16, "You do not have VAE state dict!"
+            from backend.nn.minimax_vae import MiniMaxH3VideoVAE
+
+            config = MiniMaxH3VideoVAE.load_config(config_path)
+
+            dtype = memory_management.vae_dtype(allowed_dtypes=[torch.bfloat16, torch.float16, torch.float32])
+
+            with no_init_weights():
+                with using_forge_operations(device=memory_management.cpu, dtype=dtype, extra_dtype="vae"):
+                    model = MiniMaxH3VideoVAE.from_config(config)
+
+            load_state_dict(model, state_dict)
+            return model
+        if cls_name == "AutoencoderKLMiniMaxH3Audio":
+            assert isinstance(state_dict, dict) and len(state_dict) > 16, "You do not have audio VAE state dict!"
+            from backend.nn.minimax_audio_vae import MiniMaxH3AudioVAE
+
+            config = MiniMaxH3AudioVAE.load_config(config_path)
+
+            dtype = memory_management.vae_dtype(allowed_dtypes=[torch.bfloat16, torch.float16, torch.float32])
+
+            with no_init_weights():
+                with using_forge_operations(device=memory_management.cpu, dtype=dtype, extra_dtype="vae"):
+                    model = MiniMaxH3AudioVAE.from_config(config)
+
+            load_state_dict(model, state_dict)
+            return model
 
         # region Text Encoder
 
@@ -246,7 +275,10 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             elif cls_name == "Qwen3VLForConditionalGeneration":
                 from backend.nn.llm.llama import Qwen3VL
 
-                QTE = partial(Qwen3VL, model_type="qwen3vl_8b")
+                if config.get("text_config", {}).get("hidden_size", 4096) == 5120:
+                    QTE = partial(Qwen3VL, model_type="qwen3vl_32b")
+                else:
+                    QTE = partial(Qwen3VL, model_type="qwen3vl_8b")
             elif config["hidden_size"] == 4096:
                 from backend.nn.llm.llama import Qwen3_8B as QTE
             elif config["hidden_size"] == 2560:
@@ -271,6 +303,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                     state_dict,
                     {
                         "model.language_model.": "model.",
+                        "language_model.": "model.",
                         "model.visual.": "visual.",
                         "lm_head.": "model.lm_head.",
                     },
@@ -342,7 +375,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
 
         # region UNet / DiT
 
-        if cls_name in ["UNet2DConditionModel", "FluxTransformer2DModel", "Flux2Transformer2DModel", "ChromaTransformer2DModel", "WanTransformer3DModel", "QwenImageTransformer2DModel", "QwenImage21Transformer2DModel", "Lumina2Transformer2DModel", "ZImageTransformer2DModel", "CosmosTransformer3DModel", "PiDTransformer2DModel", "Krea2Transformer2DModel", "MOSSImageTransformer"]:
+        if cls_name in ["UNet2DConditionModel", "FluxTransformer2DModel", "Flux2Transformer2DModel", "ChromaTransformer2DModel", "WanTransformer3DModel", "QwenImageTransformer2DModel", "QwenImage21Transformer2DModel", "Lumina2Transformer2DModel", "ZImageTransformer2DModel", "CosmosTransformer3DModel", "PiDTransformer2DModel", "Krea2Transformer2DModel", "MOSSImageTransformer", "MiniMaxH3Transformer3DModel"]:
             assert isinstance(state_dict, dict) and len(state_dict) > 16, "You do not have model state dict!"
             pre_func: Callable[[torch.nn.Module], torch.nn.Module] = lambda mdl: mdl
             model_loader = None
@@ -412,6 +445,13 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                 from backend.nn.moss_image import MOSSImage as MOSSImageDiT
 
                 model_loader = lambda c: MOSSImageDiT(**c)
+            elif cls_name == "MiniMaxH3Transformer3DModel":
+                from backend.nn.minimax import MiniMaxH3ImageModel, MiniMaxH3Model
+
+                if "audio_patch_proj.weight" in state_dict:
+                    model_loader = lambda c: MiniMaxH3Model(**c)
+                else:
+                    model_loader = lambda c: MiniMaxH3ImageModel(pdd_sigmas=c.pop("pdd_sigmas", []), **c)
 
             load_device = memory_management.get_torch_device()
             offload_device = memory_management.unet_offload_device()
@@ -461,7 +501,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                         model = model_loader(unet_config)
             else:
                 initial_device = memory_management.unet_initial_load_device(parameters=state_dict_parameters, dtype=storage_dtype)
-                need_manual_cast = storage_dtype != computation_dtype
+                need_manual_cast = storage_dtype != computation_dtype or cls_name == "MiniMaxH3Transformer3DModel"
                 to_args = dict(device=initial_device, dtype=storage_dtype)
 
                 with no_init_weights():
@@ -493,6 +533,21 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
         from backend.loader_gguf import gguf_remapping
 
         asd = gguf_remapping(asd, metadata)
+
+    if "MiniMax" in guess.huggingface_repo:
+        if "dec_in_proj.weight" in asd and "decoder.conv_pre.weight" in asd:
+            prefix = "audio_vae."
+        elif "decoder.x_embedder.weight" in asd and "post_quant_conv.weight" in asd:
+            prefix = vae_key_prefix
+        elif any(k in asd for k in ("model.language_model.embed_tokens.weight", "model.embed_tokens.weight", "language_model.embed_tokens.weight")):
+            prefix = f"{text_encoder_key_prefix}qwen3vl_32b.transformer."
+        else:
+            raise ValueError(f"Unrecognized MiniMax-H3 module: {path}")
+        for k in list(sd):
+            if k.startswith(prefix):
+                del sd[k]
+        sd.update({prefix + k: v for k, v in asd.items()})
+        return sd
 
     #   flux 2
     if "decoder.post_quant_conv.weight" in asd:
@@ -784,7 +839,7 @@ def _load_unet(path: os.PathLike):
     sd, metadata = load_torch_file(path, return_metadata=True)
     sd, metadata = convert_quantization(sd, metadata)
     sd = preprocess_state_dict(sd)
-    guess = huggingface_guess.guess(sd)
+    guess = huggingface_guess.guess(sd, metadata=metadata)
 
     return sd, metadata, guess
 
@@ -797,7 +852,7 @@ def _load_diffuser(path: os.PathLike):
     if (sd := convert_diffusers_mmdit(sd, "")) is None:
         raise ModuleNotFoundError("Failed to recognize model...")
     sd = preprocess_state_dict(sd)
-    guess = huggingface_guess.guess(sd)
+    guess = huggingface_guess.guess(sd, metadata=metadata)
 
     return sd, metadata, guess
 
@@ -837,6 +892,9 @@ def split_state_dict(path: os.PathLike, additional_state_dicts: list[os.PathLike
     sd = guess.process_vae_state_dict(sd)
 
     state_dict = {guess.unet_target: try_filter_state_dict(sd, guess.unet_key_prefix), guess.vae_target: try_filter_state_dict(sd, guess.vae_key_prefix)}
+
+    if "MiniMax" in guess.huggingface_repo and "audio_latents_dim" in guess.unet_config:
+        state_dict["audio_vae"] = try_filter_state_dict(sd, ["audio_vae."])
 
     sd = guess.process_clip_state_dict(sd)
 
@@ -886,6 +944,14 @@ def forge_loader(sd: os.PathLike, additional_state_dicts: list[os.PathLike] = No
 
     local_path = os.path.join(HF, repo_name)
     config: dict = DiffusionPipeline.load_config(local_path)
+
+    if "MiniMax" in repo_name:
+        # Modular model indices include a third metadata entry. Forge uses its
+        # flow predictor for both streams and loads just the selected DiT.
+        missing = [name for name, weights in state_dicts.items() if not weights]
+        if missing:
+            raise ValueError(f"Missing MiniMax-H3 modules: {', '.join(missing)}")
+        config = {k: config[k][:2] for k in (*state_dicts, "tokenizer")}
 
     huggingface_components = {}
     for component_name, v in config.items():

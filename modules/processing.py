@@ -471,8 +471,9 @@ class StableDiffusionProcessing:
         return cache[1]
 
     def setup_conds(self):
-        prompts = prompt_parser.SdConditioning(self.prompts, width=self.width, height=self.height, distilled_cfg_scale=self.distilled_cfg_scale)
-        negative_prompts = prompt_parser.SdConditioning(self.negative_prompts, width=self.width, height=self.height, is_negative_prompt=True, distilled_cfg_scale=self.distilled_cfg_scale)
+        batch = 1 if self.sd_model.is_audio_video else None
+        prompts = prompt_parser.SdConditioning(self.prompts[:batch], width=self.width, height=self.height, distilled_cfg_scale=self.distilled_cfg_scale)
+        negative_prompts = prompt_parser.SdConditioning(self.negative_prompts[:batch], width=self.width, height=self.height, is_negative_prompt=True, distilled_cfg_scale=self.distilled_cfg_scale)
 
         sampler_config = sd_samplers.find_sampler_config(self.sampler_name)
         total_steps = sampler_config.total_steps(self.steps) if sampler_config else self.steps
@@ -850,7 +851,17 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     _times = 1
     _is_video = False
     video_path = None
-    if shared.sd_model.is_wan and args.dynamic_args.wan:
+    audio_video = shared.sd_model.is_audio_video
+    if audio_video:
+        if getattr(p, "enable_hr", False) or getattr(p, "image_mask", None) is not None:
+            raise ValueError("MiniMax-H3 video generation does not support Hires. fix or inpainting.")
+        shared.sd_model.ini_latent = None
+        p.batch_size = shared.sd_model.align_frames(p.batch_size)
+        p.extra_generation_params["Frames"] = p.batch_size
+        p.extra_generation_params["FPS"] = shared.sd_model.fps
+        p.do_not_save_grid = True
+        _is_video = True
+    elif shared.sd_model.is_wan and args.dynamic_args.wan:
         _times = ((getattr(p, "batch_size", 1) - 1) // 4) + 1  # https://github.com/comfyanonymous/ComfyUI/blob/v0.3.64/comfy_extras/nodes_wan.py#L41
         p.batch_size = (_times - 1) * 4 + 1
         _is_video: bool = _times > 1
@@ -894,6 +905,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     p.sd_model.extra_generation_params = {}
 
     p.fill_fields_from_opts()
+    if audio_video:
+        # One prompt and one seed per clip. Frame postprocessing needs an entry per frame.
+        frame_count = p.batch_size
+        p.batch_size = 1
     p.setup_prompts()
 
     if isinstance(seed, list):
@@ -905,6 +920,12 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         p.all_subseeds = subseed
     else:
         p.all_subseeds = [int(subseed) + x for x in range(len(p.all_prompts))]
+
+    if audio_video:
+        p.batch_size = frame_count
+        for field_name in ("all_prompts", "all_negative_prompts", "all_seeds", "all_subseeds"):
+            values = getattr(p, field_name)
+            setattr(p, field_name, [value for value in values for _ in range(frame_count)])
 
     if p.scripts is not None:
         p.scripts.process(p)
@@ -943,13 +964,17 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             p.seeds = p.all_seeds[n * p.batch_size : (n + 1) * p.batch_size]
             p.subseeds = p.all_subseeds[n * p.batch_size : (n + 1) * p.batch_size]
 
-            if args.dynamic_args.pid:
-                _shape = (3, p.height, p.width)
+            if audio_video:
+                shapes = p.sd_model.video_shapes(p.width, p.height, p.batch_size)
+                _shape = (1, 1, sum(math.prod(shape) for shape in shapes))
+                p.rng = rng.ImageRNG(_shape, p.seeds[:1], subseeds=p.subseeds[:1], subseed_strength=p.subseed_strength)
             else:
-                latent_channels = shared.sd_model.forge_objects.vae.latent_channels
-                _shape = (latent_channels, _times, p.height // opt_f, p.width // opt_f) if shared.sd_model.is_wan else (latent_channels, p.height // opt_f, p.width // opt_f)
-
-            p.rng = rng.ImageRNG(_shape, p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, seed_resize_from_h=p.seed_resize_from_h, seed_resize_from_w=p.seed_resize_from_w)
+                if args.dynamic_args.pid:
+                    _shape = (3, p.height, p.width)
+                else:
+                    latent_channels = shared.sd_model.forge_objects.vae.latent_channels
+                    _shape = (latent_channels, _times, p.height // opt_f, p.width // opt_f) if shared.sd_model.is_wan else (latent_channels, p.height // opt_f, p.width // opt_f)
+                p.rng = rng.ImageRNG(_shape, p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, seed_resize_from_h=p.seed_resize_from_h, seed_resize_from_w=p.seed_resize_from_w)
 
             if p.scripts is not None:
                 p.scripts.before_process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
@@ -966,6 +991,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
+
+            if audio_video:
+                p.sd_model.prepare_video(shapes, p.seeds[0], getattr(p, "init_latent", None))
 
             p.setup_conds()
 
@@ -996,15 +1024,22 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 p.scripts.post_sample(p, ps)
                 samples_ddim = ps.samples
 
-            if getattr(samples_ddim, "already_decoded", False):
-                x_samples_ddim = samples_ddim
+            audio = None
+            if audio_video:
+                x_samples_ddim, audio = p.sd_model.decode_video(samples_ddim)
+                if len(x_samples_ddim) != p.batch_size:
+                    raise RuntimeError(f"Expected {p.batch_size} frames, decoded {len(x_samples_ddim)}")
+                x_samples_ddim.add_(1.0).mul_(0.5).clamp_(0.0, 1.0)
             else:
-                if opts.sd_vae_decode_method != "Full":
-                    p.extra_generation_params["VAE Decoder"] = opts.sd_vae_decode_method
-                x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
+                if getattr(samples_ddim, "already_decoded", False):
+                    x_samples_ddim = samples_ddim
+                else:
+                    if opts.sd_vae_decode_method != "Full":
+                        p.extra_generation_params["VAE Decoder"] = opts.sd_vae_decode_method
+                    x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
 
-            x_samples_ddim = torch.stack(x_samples_ddim).float()
-            x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
+                x_samples_ddim = torch.stack(x_samples_ddim).float()
+                x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
 
             if len(x_samples_ddim.shape) == 5:
                 x_samples_ddim = x_samples_ddim.reshape(-1, *x_samples_ddim.shape[-3:])
@@ -1119,7 +1154,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                             output_images.append(image_mask_composite)
 
             if _is_video:
-                video_path = images.save_video(p, frames, info=infotext(use_main_prompt=True))
+                if audio_video:
+                    video_path = images.save_video(p, frames, fps=p.sd_model.fps, info=infotext(), audio=audio)
+                else:
+                    video_path = images.save_video(p, frames, info=infotext(use_main_prompt=True))
                 del frames
 
             del x_samples_ddim
@@ -1693,6 +1731,14 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
 
+        if self.sd_model.is_audio_video:
+            if len(self.init_images) != 1:
+                raise ValueError("MiniMax-H3 expects one starting image.")
+            if self.resize_mode == 3:
+                self.resize_mode = 0
+            self.denoising_strength = 1.0
+            self.extra_generation_params["Denoising strength"] = self.denoising_strength
+
         if (args.dynamic_args.kontext or args.dynamic_args.edit) and self.denoising_strength < 0.9:
             logger.warning("Edit Models require High Denoising Strength")
         if args.dynamic_args.wan and self.denoising_strength < 1.0:
@@ -1822,6 +1868,10 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
             imgs.append(image)
 
+        if self.sd_model.is_audio_video:
+            self.init_latent = self.sd_model.encode_first_frame(torch.from_numpy(imgs[0]).unsqueeze(0))
+            return
+
         if len(imgs) == 1:
             batch_images = np.expand_dims(imgs[0], axis=0).repeat(self.batch_size, axis=0)
             if self.overlay_images is not None:
@@ -1910,6 +1960,9 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
         if self.modified_noise is not None:
             x = self.modified_noise
             self.modified_noise = None
+
+        if self.sd_model.is_audio_video:
+            return self.sampler.sample(self, x, conditioning, unconditional_conditioning)
 
         samples = self.sampler.sample_img2img(self, self.init_latent, x, conditioning, unconditional_conditioning, image_conditioning=self.image_conditioning)
 

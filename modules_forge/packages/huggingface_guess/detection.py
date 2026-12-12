@@ -1,5 +1,6 @@
 # https://github.com/Comfy-Org/ComfyUI/blob/v0.38.0/comfy/model_detection.py
 
+import json
 import logging
 
 import torch
@@ -37,7 +38,7 @@ def calculate_transformer_depth(prefix, state_dict_keys, state_dict):
     return None
 
 
-def detect_unet_config(state_dict: dict, key_prefix: str) -> dict:
+def detect_unet_config(state_dict: dict, key_prefix: str, metadata: dict = None) -> dict:
     state_dict_keys = list(state_dict.keys())
 
     if "{}cap_embedder.1.weight".format(key_prefix) in state_dict_keys and ("{}noise_refiner.0.attention.k_norm.weight".format(key_prefix) in state_dict_keys or "{}layers.0.attention.to_out.0.qweight".format(key_prefix) in state_dict_keys):  # Lumina 2
@@ -299,6 +300,42 @@ def detect_unet_config(state_dict: dict, key_prefix: str) -> dict:
         dit_config["txtdim"] = int(state_dict["{}txtfusion.layerwise_blocks.0.prenorm.scale".format(key_prefix)].shape[0])
         return dit_config
 
+    if "{}video_patch_proj.weight".format(key_prefix) in state_dict_keys and "{}condition_proj.weight".format(key_prefix) in state_dict_keys:  # MiniMax H3
+        dit_config = {}
+        audio = "{}audio_patch_proj.weight".format(key_prefix) in state_dict_keys  # the image checkpoints have no audio stream
+        dit_config["image_model"] = "minimax_h3" if audio else "minimax_h3_image"
+        dit_config["num_layers"] = count_blocks(state_dict_keys, "{}blocks.".format(key_prefix) + "{}.")
+        dit_config["token_refiner_num_layers"] = count_blocks(state_dict_keys, "{}token_refiner.blocks.".format(key_prefix) + "{}.")
+        dit_config["hidden_size"] = int(state_dict["{}video_patch_proj.weight".format(key_prefix)].shape[0])
+        # a PDD checkpoint stacks pdd_steps output heads per stream (declared in its config metadata)
+        pdd_steps = 1
+        if metadata is not None and "config" in metadata:
+            pdd_steps = json.loads(metadata["config"]).get("transformer", {}).get("pdd_steps", 1)
+        dit_config["latents_dim"] = int(state_dict["{}final_layer.video_out.weight".format(key_prefix)].shape[0]) // (4 * pdd_steps)  # patch 1x2x2
+        if audio:
+            dit_config["audio_latents_dim"] = int(state_dict["{}final_layer.audio_out.weight".format(key_prefix)].shape[0]) // pdd_steps
+        dit_config["attention_head_dim"] = int(state_dict["{}blocks.0.attn.q_norm.weight".format(key_prefix)].shape[0])
+        qkv = state_dict["{}blocks.0.attn.qkv_proj.weight".format(key_prefix)]
+        dit_config["num_attention_heads"] = int(qkv.shape[0]) // (3 * dit_config["attention_head_dim"])
+        dit_config["ffn_hidden_size"] = int(state_dict["{}blocks.0.mlp.fc1.weight".format(key_prefix)].shape[0]) // 2
+        dit_config["text_dim"] = int(state_dict["{}condition_proj.weight".format(key_prefix)].shape[1])
+        table_key = "{}adaln_t_table".format(key_prefix)
+        if table_key in state_dict_keys:
+            # adaln shipped over a precomputed curve basis: the adaln linears span a small shared basis of the time-embedding curve (no time embedder)
+            table = state_dict[table_key].shape  # [grid, k]
+            dit_config["adaln_curve_grid"] = int(table[0])
+            dit_config["time_embed_dim"] = int(table[1])
+        else:
+            te = state_dict["{}time_embedder.proj_in.weight".format(key_prefix)]
+            dit_config["timestep_input_dim"] = int(te.shape[1])
+            dit_config["time_embed_hidden_size"] = int(te.shape[0])
+            dit_config["time_embed_dim"] = int(state_dict["{}time_embedder.proj_out.weight".format(key_prefix)].shape[0])
+        dit_config["rope_inv_freq_len"] = int(state_dict["{}rope.inv_freq".format(key_prefix)].shape[0])
+        dit_config["gate_compress"] = "{}blocks.0.attn.to_gate_compress.weight".format(key_prefix) in state_dict_keys  # VSA-trained
+        if metadata is not None and "config" in metadata:
+            dit_config.update(json.loads(metadata["config"]).get("transformer", {}))
+        return dit_config
+
     if "{}input_blocks.0.0.weight".format(key_prefix) not in state_dict_keys:
         return None
 
@@ -415,8 +452,8 @@ def model_config_from_unet_config(unet_config, state_dict=None):
     return None
 
 
-def model_config_from_unet(state_dict, unet_key_prefix, use_base_if_no_match=False):
-    unet_config = detect_unet_config(state_dict, unet_key_prefix)
+def model_config_from_unet(state_dict, unet_key_prefix, use_base_if_no_match=False, metadata=None):
+    unet_config = detect_unet_config(state_dict, unet_key_prefix, metadata=metadata)
     if unet_config is None:
         return None
     model_config = model_config_from_unet_config(unet_config, state_dict)

@@ -10,8 +10,10 @@ import os
 import re
 import string
 import subprocess
+import tempfile
 import time
 from collections import namedtuple
+from contextlib import ExitStack
 
 import numpy as np
 import piexif
@@ -946,7 +948,7 @@ def fix_png_transparency(image: Image.Image):
     return image
 
 
-def save_video(p, frames: list[np.ndarray], fps: int = 16, *, basename: str = "", info: str = None, audio_copy: os.PathLike = None) -> str:
+def save_video(p, frames: list[np.ndarray], fps: int = 16, *, basename: str = "", info: str = None, audio_copy: os.PathLike = None, audio: tuple[np.ndarray, int] | None = None) -> str:
     height, width, channels = frames[0].shape
     assert channels == 3, "Frames must be in (H, W, 3) RGB format"
 
@@ -1003,39 +1005,41 @@ def save_video(p, frames: list[np.ndarray], fps: int = 16, *, basename: str = ""
         "-",
     ]
 
-    if audio_copy is not None:
+    with ExitStack() as stack:
+        if audio is not None:
+            waveform, sample_rate = audio
+            if waveform.ndim != 2 or waveform.shape[1] != 2 or not np.isfinite(waveform).all():
+                raise ValueError("Expected a finite stereo waveform with shape (samples, 2)")
+            # stdin carries RGB frames. Close the PCM file before FFmpeg opens it on Windows.
+            pcm = stack.enter_context(tempfile.NamedTemporaryFile(suffix=".f32", delete_on_close=False))
+            pcm.write(waveform.astype("<f4", copy=False).tobytes())
+            pcm.close()
+            cmd += ["-f", "f32le", "-ar", str(sample_rate), "-ac", "2", "-i", pcm.name, "-map", "0:v", "-map", "1:a", "-c:a", "aac"]
+        elif audio_copy is not None:
+            cmd += ["-i", audio_copy, "-map", "0:v", "-map", "1:a?", "-acodec", "copy"]
+
         cmd += [
-            "-i",
-            audio_copy,
-            "-map",
-            "0:v",
-            "-map",
-            "1:a?",
-            "-acodec",
-            "copy",
+            "-vcodec",
+            "h264",
+            "-crf",
+            str(crf),
+            "-preset",
+            str(preset),
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            profile,
+            "-metadata",
+            f"description={str(info)}",
+            fullfn,
         ]
 
-    cmd += [
-        "-vcodec",
-        "h264",
-        "-crf",
-        str(crf),
-        "-preset",
-        str(preset),
-        "-pix_fmt",
-        "yuv420p",
-        "-profile:v",
-        profile,
-        "-metadata",
-        f"description={str(info)}",
-        fullfn,
-    ]
-
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    for frame in frames:
-        proc.stdin.write(frame.tobytes())
-    proc.stdin.close()
-    proc.wait()
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
+            for frame in frames:
+                proc.stdin.write(frame.tobytes())
+            proc.stdin.close()
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
 
     if opts.save_txt and info is not None:
         txt_fullfn = os.path.join(folder, f"{file_decoration}.txt")

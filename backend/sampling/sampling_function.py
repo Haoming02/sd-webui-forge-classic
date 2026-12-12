@@ -201,7 +201,7 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options):
         first_shape = first[0][0].shape
         to_batch_temp = [0]
         for x in range(1, len(to_run)):
-            if can_concat_cond(to_run[x][0], first[0]):
+            if not model_options.get("disable_cfg_batching") and can_concat_cond(to_run[x][0], first[0]):
                 to_batch_temp += [x]
 
         to_batch_temp.reverse()
@@ -433,7 +433,8 @@ def sampling_function(self: "CFGDenoiser", denoiser_params: "CFGDenoiserParams",
 
 def sampling_prepare(unet: "UnetPatcher", x: torch.Tensor):
     shape = list(x.shape)
-    mem_shape = [(2 if shared.batch_cond_uncond else 1) * shape[0]] + shape[1:]
+    batch_cfg = shared.batch_cond_uncond and not unet.model_options.get("disable_cfg_batching")
+    mem_shape = [(2 if batch_cfg else 1) * shape[0]] + shape[1:]
 
     unet_inference_memory = unet.memory_required(mem_shape)
     additional_inference_memory = unet.extra_preserved_memory_during_sampling
