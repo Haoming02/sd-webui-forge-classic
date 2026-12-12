@@ -25,25 +25,25 @@
         "name" : "Flux.2-Klein",
         "arch" : "klein",
         "shift": true,
-        "t2i"  : {"sampler": "Euler", "scheduler": "Beta", "step": 4, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 3.0},
-        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 4, "cfg": 1.0, "width": 0, "height": 0, "shift": 3.0},
-        "i2i"  : {"sampler": "Euler", "scheduler": "Beta", "step": 4, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 3.0}
+        "t2i"  : {"sampler": "Euler", "scheduler": "Beta", "step": 4, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 2.0},
+        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 4, "cfg": 1.0, "width": 0, "height": 0, "shift": 2.0},
+        "i2i"  : {"sampler": "Euler", "scheduler": "Beta", "step": 4, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 2.0}
     },
     {
         "name" : "Qwen-Image Turbo",
         "arch" : "qwen",
         "shift": true,
-        "t2i"  : {"sampler": "LCM", "scheduler": "Normal", "step": 8, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 3.0},
-        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 8, "cfg": 1.0, "width": 0, "height": 0, "shift": 3.0},
-        "i2i"  : {"sampler": "LCM", "scheduler": "Normal", "step": 8, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 3.0}
+        "t2i"  : {"sampler": "LCM", "scheduler": "Normal", "step": 8, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 1.15},
+        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 8, "cfg": 1.0, "width": 0, "height": 0, "shift": 1.15},
+        "i2i"  : {"sampler": "LCM", "scheduler": "Normal", "step": 8, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 1.15}
     },
     {
         "name" : "Qwen-Image-2.1",
         "arch" : "qwen21",
         "shift": true,
-        "t2i"  : {"sampler": "Euler", "scheduler": "Simple", "step": 24, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 3.0},
-        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 24, "cfg": 1.0, "width": 0, "height": 0, "shift": 3.0},
-        "i2i"  : {"sampler": "Euler", "scheduler": "Simple", "step": 24, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 3.0}
+        "t2i"  : {"sampler": "Euler", "scheduler": "Simple", "step": 24, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 0.69},
+        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 24, "cfg": 1.0, "width": 0, "height": 0, "shift": 0.69},
+        "i2i"  : {"sampler": "Euler", "scheduler": "Simple", "step": 24, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 0.69}
     },
     {
         "name" : "Lumina-Image-2.0",

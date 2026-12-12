@@ -1,3 +1,4 @@
+import math
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -64,14 +65,17 @@ class ForgeDiffusionEngine:
             return PredictionFlux(self.model_config)
 
     def _set_scheduler(self, vae: "VAE", scheduler: "SchedulerMixin"):
-        if isinstance(scheduler, FlowMatchEulerDiscreteScheduler):
-            self._sampling = Sampling(
-                vae.downscale_ratio if isinstance(vae.downscale_ratio, int) else 8,
-                scheduler.base_shift,
-                scheduler.max_shift,
-                scheduler.base_image_seq_len,
-                scheduler.max_image_seq_len,
-            )
+        if not isinstance(scheduler, FlowMatchEulerDiscreteScheduler) or not scheduler.use_dynamic_shifting:
+            return
+
+        self._sampling = Sampling(
+            vae.downscale_ratio if isinstance(vae.downscale_ratio, int) else 8,
+            scheduler.base_shift,
+            scheduler.max_shift,
+            scheduler.base_image_seq_len,
+            scheduler.max_image_seq_len,
+            scheduler.time_shift_type,
+        )
 
     def set_clip_skip(self, clip_skip):
         pass
@@ -155,10 +159,16 @@ class ForgeDiffusionEngine:
         if not self.use_shift:
             return None
 
+        predictor = self.forge_objects.unet.model.predictor
         if args.automatic_shift and self._sampling is not None:
             shift = self._sampling.calculate_shift(width, height)
+            # PredictionFlux takes log(alpha), while PredictionDiscreteFlow takes alpha directly.
+            if self._sampling.time_shift_type == "exponential" and isinstance(predictor, PredictionDiscreteFlow):
+                shift = math.exp(shift)
+            elif self._sampling.time_shift_type == "linear" and isinstance(predictor, PredictionFlux):
+                shift = math.log(shift)
 
-        self.forge_objects.unet.model.predictor.set_parameters(shift=shift)
+        predictor.set_parameters(shift=shift)
         memory_management.logger.debug(f"Shift: {shift}")
         return shift
 
@@ -185,6 +195,7 @@ class Sampling:
     max_shift: float
     base_image_seq_len: int
     max_image_seq_len: int
+    time_shift_type: str
 
     def calculate_shift(self, width: int, height: int) -> float:
         seq_len = width * height / (self.ratio * self.ratio)
