@@ -59,11 +59,12 @@ class KModel(torch.nn.Module):
         if latent_shapes is None:
             latent_shapes = transformer_options.get("latent_shapes", None)
         if latent_shapes is not None and len(latent_shapes) > 1:
-            xc = unpack_latents(xc, latent_shapes)
+            xc = unpack_latents(xc.flatten(2), latent_shapes)
 
         model_output = self.diffusion_model(xc, t, context=context, control=control, transformer_options=transformer_options, **extra_conds)
         if isinstance(model_output, (list, tuple)) and len(model_output) > 1:
             model_output, _ = pack_latents(model_output)
+            model_output = model_output.view_as(x)
         model_output = model_output.float()
         return self.predictor.calculate_denoised(sigma, model_output, x)
 

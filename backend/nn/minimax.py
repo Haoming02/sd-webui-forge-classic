@@ -152,8 +152,8 @@ class Attention(nn.Module):
         if rope_freqs is not None:
             q = q.view(1, s, self.heads, self.head_dim)
             k = k.view(1, s, self.heads, self.head_dim)
-            qw = self.q_norm.weight.to(x.device)
-            kw = self.k_norm.weight.to(x.device)
+            qw = self.q_norm.weight.to(x)
+            kw = self.k_norm.weight.to(x)
             rot = rope_freqs.shape[-3] * 2
             ck.rms_rope_split_half_(q, k, rope_freqs, qw, kw, epsilon=self.q_norm.eps, rot_dim=rot)
             q = q[0]
@@ -592,24 +592,20 @@ class MiniMaxH3Model(nn.Module):
         return h
 
     def forward(self, x, timestep, context, transformer_options={}, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
-        scale = float((minimax_payload or {}).get("audio_scale", 1.0))
+        payload = minimax_payload or transformer_options.get("minimax_payload", {})
+        shift_v = float(transformer_options.get("minimax_h3_sigma_shift_video", self.sigma_shift_video))
+        shift_a = float(transformer_options.get("minimax_h3_sigma_shift_audio", self.sigma_shift_audio))
+        scale = shift_v / shift_a
         audio_src = x[1]
-        carry = None
-        sigma_a = None
+        sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
+        sigma_a = time_shift_sigma(sigma_v, shift_v, shift_a)
+        video_x, audio_x = x[0], audio_src
         if scale != 1.0:
-            shift_v = float(transformer_options.get("minimax_h3_sigma_shift_video", self.sigma_shift_video))
-            shift_a = float(transformer_options.get("minimax_h3_sigma_shift_audio", self.sigma_shift_audio))
-            sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
-            sigma_a = time_shift_sigma(sigma_v, shift_v, shift_a)
-            carry = (sigma_a / sigma_v).to(audio_src.dtype)
-            x = [x[0], audio_src * carry]
-
-        video_x, audio_x = x[0], x[1]
+            audio_x = audio_src * (sigma_a / sigma_v).to(audio_src.dtype)
         orig_t, orig_h, orig_w = video_x.shape[2], video_x.shape[3], video_x.shape[4]
         video_x = pad_to_patch_size(video_x, self.patch_size)
         if video_x.shape[0] != 1:
             raise ValueError("MiniMax H3 supports batch size 1")
-        payload = minimax_payload or {}
         device = video_x.device
         dtype = context.dtype
 
@@ -624,11 +620,8 @@ class MiniMaxH3Model(nn.Module):
 
         transformer_options["minimax_h3_layout"] = layout
 
-        shift_v = float(transformer_options.get("minimax_h3_sigma_shift_video", self.sigma_shift_video))
-        shift_a = float(transformer_options.get("minimax_h3_sigma_shift_audio", self.sigma_shift_audio))
-        sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
         t_v = float(1.0 - sigma_v)
-        t_a = float(1.0 - time_shift_sigma(sigma_v, shift_v, shift_a))
+        t_a = float(1.0 - sigma_a)
 
         vis_aug = float(payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP))
         aud_aug = float(payload.get("audio_cond_noise_aug", AUDIO_COND_TIMESTEP))
@@ -651,8 +644,7 @@ class MiniMaxH3Model(nn.Module):
         if audio_denoise_mask is not None:
             m = audio_denoise_mask[0, 0].to(torch.float32).reshape(-1)
             if not bool((m >= 1.0 - 1e-3).all()):
-                sigma_a = 1.0 - t_a
-                rows_t = (1.0 - m * sigma_a).clamp(max=t_pin_a)
+                rows_t = (1.0 - m * sigma_a.to(m.device)).clamp(max=t_pin_a)
                 if rows_t.unique().numel() == 1:
                     seg_t["audio"] = float(rows_t[0])
                 else:
@@ -669,7 +661,7 @@ class MiniMaxH3Model(nn.Module):
                                 dtype=torch.long, device=rows_t.device)
             return base[torch.searchsorted(levels, rows_t)]
 
-        text_tags = payload.get("text_token_tags")
+        text_tags = payload.get("text_token_tags", kwargs.get("y"))
         mod_segments = []
         for a, b, kind in layout.segments:
             row_base = t_row[seg_t[kind]] * 3
@@ -697,7 +689,7 @@ class MiniMaxH3Model(nn.Module):
         else:
             audio_seg = (aa, ab, t_row[seg_t["audio"]])
         grids = (pdd_grid(self.final_layer.pdd_steps, shift_v), pdd_grid(self.final_layer.pdd_steps, shift_a))
-        v, a = self.final_layer(h, t_emb, video_seg, audio_seg, sigma_v, transformer_options.get("sample_sigmas"), grids)
+        v, a = self.final_layer(h, t_emb, video_seg, audio_seg, sigma_v, transformer_options.get("sampling_sigmas"), grids)
 
         video_out = unpatchify_video(v, latent_t, lat_h // 2, lat_w // 2, self.latents_dim, self.patch_size)
         video_out = video_out[:, :, :orig_t, :orig_h, :orig_w]
@@ -711,7 +703,7 @@ class MiniMaxH3Model(nn.Module):
             out[1] = out[1] * audio_denoise_mask
 
         if scale != 1.0:
-            out[1] = ((1.0 - scale) * (audio_src * carry)
+            out[1] = ((1.0 - scale) * audio_x
                       + (1.0 + (scale - 1.0) * sigma_a).to(out[1].dtype) * out[1])
         return out
 
@@ -745,7 +737,7 @@ class MiniMaxH3ImageModel(MiniMaxH3Model):
         unique_t = sorted({seg_t[k] for _, _, k in layout.segments})
         t_row = {v: i for i, v in enumerate(unique_t)}
 
-        text_tags = payload.get("text_token_tags")
+        text_tags = payload.get("text_token_tags", kwargs.get("y"))
         mod_segments = []
         for a, b, kind in layout.segments:
             row_base = t_row[seg_t[kind]] * 3
@@ -759,6 +751,6 @@ class MiniMaxH3ImageModel(MiniMaxH3Model):
         h = self._run_blocks(h, t_emb, mod_segments, layout, transformer_options)
 
         va, vb, _ = layout.segments[-1]
-        v, = self.final_layer(h, t_emb, (va, vb, t_row[t]), None, sigma, transformer_options.get("sample_sigmas"), (self.pdd_sigmas,))
+        v, = self.final_layer(h, t_emb, (va, vb, t_row[t]), None, sigma, transformer_options.get("sampling_sigmas"), (self.pdd_sigmas,))
         out = unpatchify_video(v, latent_t, lat_h // 2, lat_w // 2, self.latents_dim, self.patch_size)
         return -out[:, :, :, :orig_h, :orig_w].to(x.dtype)
