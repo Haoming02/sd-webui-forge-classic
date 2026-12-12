@@ -1,7 +1,5 @@
 # MiniMax H3 audio VAE: DAC-lineage waveform encoder + BigVGAN decoder.
-# Weight-norm parametrizations are folded into plain conv weights, so this
-# module uses ordinary ops.Conv1d / ops.ConvTranspose1d and loads the converted
-# checkpoint (plain "*.weight" tensors) with strict=True.
+# https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/ldm/minimax/audio_vae.py
 #
 # Lineage / licenses of the reference implementation:
 #   DAC encoder:      descript-audio-codec (MIT)
@@ -13,11 +11,9 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from diffusers.configuration_utils import ConfigMixin, register_to_config
 
-import comfy.ops
-
-ops = comfy.ops.disable_weight_init
-
+from backend.operations import ForgeOperations as ops
 
 # Snake activations
 
@@ -35,7 +31,7 @@ class Snake1d(nn.Module):
         self.alpha = nn.Parameter(torch.empty(1, channels, 1))
 
     def forward(self, x):
-        alpha = comfy.ops.cast_to_input(self.alpha, x)
+        alpha = self.alpha.to(x)
         return snake(x, alpha, alpha)
 
 
@@ -48,8 +44,8 @@ class SnakeBeta(nn.Module):
         self.beta = nn.Parameter(torch.empty(in_features))
 
     def forward(self, x):
-        alpha = torch.exp(comfy.ops.cast_to_input(self.alpha, x)).view(1, -1, 1)
-        beta = torch.exp(comfy.ops.cast_to_input(self.beta, x)).view(1, -1, 1)
+        alpha = torch.exp(self.alpha.to(x)).view(1, -1, 1)
+        beta = torch.exp(self.beta.to(x)).view(1, -1, 1)
         return snake(x, alpha, beta)
 
 
@@ -99,7 +95,7 @@ class UpSample1d(nn.Module):
     def forward(self, x):
         _, C, _ = x.shape
         x = F.pad(x, (self.pad, self.pad), mode="replicate")
-        x = F.conv_transpose1d(x, comfy.ops.cast_to_input(self.filter.expand(C, -1, -1), x), stride=self.stride, groups=C).mul_(self.ratio)
+        x = F.conv_transpose1d(x, self.filter.expand(C, -1, -1).to(x), stride=self.stride, groups=C).mul_(self.ratio)
         x = x[..., self.pad_left:-self.pad_right]
         return x
 
@@ -115,7 +111,7 @@ class LowPassFilter1d(nn.Module):
     def forward(self, x):
         _, C, _ = x.shape
         x = F.pad(x, (self.pad_left, self.pad_right), mode="replicate")
-        return F.conv1d(x, comfy.ops.cast_to_input(self.filter.expand(C, -1, -1), x), stride=self.stride, groups=C)
+        return F.conv1d(x, self.filter.expand(C, -1, -1).to(x), stride=self.stride, groups=C)
 
 
 class DownSample1d(nn.Module):
@@ -239,13 +235,11 @@ class CausalAttention(nn.Module):
 
     def forward(self, x):
         B, N, C = x.shape
-        weight, _, offload_stream = comfy.ops.cast_bias_weight(self.qkv, x, offloadable=True)
-        qkv = F.linear(x, weight=weight, bias=comfy.ops.cast_to_input(torch.cat((self.q_bias, self.zero_k_bias, self.v_bias)), x))
-        comfy.ops.uncast_bias_weight(self.qkv, weight, None, offload_stream)
+        qkv = self.qkv(x) + torch.cat((self.q_bias, self.zero_k_bias, self.v_bias)).to(x)
         q, k, v = qkv.reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
 
         # mean over heads then pool down to the latent width (in_dim >> out_dim)
-        x = comfy.ops.scaled_dot_product_attention(q, k, v, is_causal=True)
+        x = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         x = F.adaptive_avg_pool1d(torch.mean(x, dim=1), self.out_dim)
         return self.proj(x)
 
@@ -331,7 +325,7 @@ class BigVGAN(nn.Module):
             self.ups.append(
                 nn.ModuleList(
                     [
-                        ops.ConvTranspose1d(
+                        nn.ConvTranspose1d(
                             upsample_initial_channel // (2 ** i),
                             upsample_initial_channel // (2 ** (i + 1)),
                             k,
@@ -371,7 +365,7 @@ class BigVGAN(nn.Module):
 
 # Top-level VAE
 
-class MiniMaxH3AudioVAE(nn.Module):
+class MiniMaxH3AudioVAE(nn.Module, ConfigMixin):
     """MiniMax H3 stereo audio VAE at 32 kHz.
 
     Latents are [B, 32, 2, T]: 32 channels, 2 stereo channels, T frames at
@@ -380,16 +374,27 @@ class MiniMaxH3AudioVAE(nn.Module):
     Latents are normalized with the stored per-channel latents_mean/std.
     """
 
+    config_name = "config.json"
+
+    @register_to_config
     def __init__(
         self,
         encoder_dim=64,
         encoder_rates=(2, 4, 4, 5, 5),
         latent_dim=2048,
+        latent_channels=32,
         decoder_dim=1024,
-        vae_latent_channels=32,
+        decoder_rates=(5, 5, 2, 2, 2, 2, 2),
+        decoder_kernel_sizes=(9, 9, 4, 4, 4, 4, 4),
+        num_attention_heads=8,
+        resblock_kernel_sizes=(3, 7, 11),
+        resblock_dilation_sizes=((1, 3, 5), (1, 3, 5), (1, 3, 5)),
+        sampling_rate=32000,
+        latents_mean=None,
+        latents_std=None,
     ):
         super().__init__()
-        self.sample_rate = 32000
+        self.sample_rate = sampling_rate
 
         self.hop_length = 1
         for r in encoder_rates:
@@ -400,18 +405,20 @@ class MiniMaxH3AudioVAE(nn.Module):
 
         self.encoder = Encoder(encoder_dim, encoder_rates, latent_dim)
 
-        self.pre_block = AttnProjection(latent_dim, vae_latent_channels, num_heads=8)
+        self.pre_block = AttnProjection(latent_dim, latent_channels, num_heads=num_attention_heads)
 
-        self.mean_proj = ops.Conv1d(vae_latent_channels, vae_latent_channels, 1)
+        self.mean_proj = ops.Conv1d(latent_channels, latent_channels, 1)
         # logs_proj exists in the checkpoint but is unused at inference
         # (encode returns the posterior mean, no sampling).
-        self.logs_proj = ops.Conv1d(vae_latent_channels, vae_latent_channels, 1)
+        self.logs_proj = ops.Conv1d(latent_channels, latent_channels, 1)
 
-        self.dec_in_proj = ops.Conv1d(vae_latent_channels, latent_dim, 1)
-        self.decoder = BigVGAN(num_mels=latent_dim, upsample_initial_channel=decoder_dim)
+        self.dec_in_proj = ops.Conv1d(latent_channels, latent_dim, 1)
+        self.decoder = BigVGAN(num_mels=latent_dim, upsample_initial_channel=decoder_dim,
+                               upsample_rates=decoder_rates, upsample_kernel_sizes=decoder_kernel_sizes,
+                               resblock_kernel_sizes=resblock_kernel_sizes, resblock_dilation_sizes=resblock_dilation_sizes)
 
-        self.register_buffer("latents_mean", torch.empty(vae_latent_channels))
-        self.register_buffer("latents_std", torch.empty(vae_latent_channels))
+        self.register_buffer("latents_mean", torch.tensor(latents_mean) if latents_mean is not None else torch.empty(latent_channels))
+        self.register_buffer("latents_std", torch.tensor(latents_std) if latents_std is not None else torch.empty(latent_channels))
 
     def decode(self, z):
         """Decode normalized latents [B, 32, 2, T] to stereo waveforms [B, 2, L] at 32 kHz."""

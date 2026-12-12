@@ -1,18 +1,18 @@
 # MiniMax H3 video VAE: 3D causal CNN encoder + ViT3D decoder. The image VAEs pair the encoder with a single-frame ViT decoder.
+# https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/ldm/minimax/vae.py
 
 import math
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from diffusers.configuration_utils import ConfigMixin, register_to_config
 
-import comfy.model_management
-import comfy.ops
-import comfy.quant_ops
-import comfy.rmsnorm
-from comfy.ldm.modules.attention import COMFY_KITCHEN_INT8_ATTENTION_IS_AVAILABLE, optimized_attention
-
-ops = comfy.ops.disable_weight_init
+from backend import memory_management
+from backend.attention import attention_function_vae
+from backend.nn._vae import ProcessLatent
+from backend.operations import ForgeOperations as ops
+from backend.quant_ops import ck
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -43,37 +43,6 @@ LATENTS_STD = [
 
 # 3D causal CNN encoder
 
-def _kitchen_ndhwc(x):
-    # NDHWC when the kitchen pad kernel can feed it and the conv consumes it natively:
-    # cuDNN does, MIOpen converts back and loses more than the fused pad saves
-    ck = getattr(comfy.quant_ops, "ck", None)
-    return (ck is not None and hasattr(ck, "group_norm_silu_pad3d") and torch.version.hip is None
-            and x.is_cuda and x.dtype in (torch.float16, torch.bfloat16))
-
-
-def _fused_norm_pad(x, norm, spatial_pad, front):
-    # per-frame GroupNorm + SiLU + padding in one kitchen pass, NDHWC out
-    if not _kitchen_ndhwc(x) or x.shape[1] % 8:
-        return None
-    ck = comfy.quant_ops.ck
-    if norm is None:
-        return ck.group_norm_silu_pad3d(x, None, None, 1, 0.0, (*spatial_pad, front), silu=False)
-    # cast_bias_weight: works for offloaded (dynamic VRAM) layers
-    weight, bias, offload_stream = comfy.ops.cast_bias_weight(norm, x, offloadable=True)
-    try:
-        return ck.group_norm_silu_pad3d(x, weight, bias, norm.num_groups, norm.eps, (*spatial_pad, front), silu=True)
-    finally:
-        comfy.ops.uncast_bias_weight(norm, weight, bias, offload_stream)
-
-
-def _fp16_accum_conv(conv, x, weight, bias, residual):
-    # kitchen fp16-accumulate conv, same opt-in as the fp16 GEMMs
-    ck = comfy.quant_ops.ck
-    if not hasattr(ck, "fp16_conv3d") or not comfy.ops._fp16_linear_wanted(x):
-        return None
-    return ck.fp16_conv3d(x, weight, bias, residual, conv.stride)
-
-
 class CausalConv3d(ops.Conv3d):
     # Reflect spatial padding, causal (zeros, front-only) temporal padding.
     def __init__(self, in_channels, out_channels, kernel_size, stride=1, padding=0):
@@ -81,42 +50,21 @@ class CausalConv3d(ops.Conv3d):
         self.causal_padding = (padding,) * 3 if isinstance(padding, int) else tuple(padding)
 
     def forward(self, x, pre_norm=None, spatial_pad=None, residual=None):
-        # pre_norm, spatial_pad and residual fold into the kitchen pad pass and conv epilogue
         pad_t, pad_h, pad_w = self.causal_padding
         if spatial_pad is None:
             spatial_pad = (pad_w, pad_w, pad_h, pad_h)
         front = 0 if x.shape[2] == 1 else pad_t * 2
 
-        ndhwc = _kitchen_ndhwc(x)
-        if ndhwc and self.weight.is_cuda and not self.weight.is_contiguous(memory_format=torch.channels_last_3d):
-            self.weight.data = self.weight.data.contiguous(memory_format=torch.channels_last_3d)
-
-        if pre_norm is not None or front or any(spatial_pad):  # the 1x1 shortcut has nothing to fold
-            fused = _fused_norm_pad(x, pre_norm, spatial_pad, front)
-            if fused is not None:
-                x = fused
-            else:
-                if pre_norm is not None:
-                    x = F.silu(pre_norm(x), inplace=True)
-                if any(spatial_pad):
-                    x = F.pad(x, (*spatial_pad, 0, 0), mode="reflect")
-                if front:
-                    x = F.pad(x, (0, 0, 0, 0, front, 0), mode="constant")
+        if pre_norm is not None:
+            x = F.silu(pre_norm(x), inplace=True)
+        if any(spatial_pad):
+            x = F.pad(x, (*spatial_pad, 0, 0), mode="reflect")
+        if front:
+            x = F.pad(x, (0, 0, 0, 0, front, 0), mode="constant")
 
         if x.shape[2] == 1 and pad_t:
             # single frame: the causal front padding is all zeros truncate the temporal taps instead of convolving zero frames
             out = super().forward(x, autopad="causal_zero")
-        elif ndhwc:
-            # cast_bias_weight handles offloaded layers; channels_last keeps cuDNN's output NDHWC
-            weight, bias, offload_stream = comfy.ops.cast_bias_weight(self, x, offloadable=True)
-            try:
-                weight_cl = weight.contiguous(memory_format=torch.channels_last_3d)
-                out = _fp16_accum_conv(self, x, weight_cl, bias, residual)
-                if out is not None:
-                    return out
-                out = F.conv3d(x, weight_cl, bias, self.stride)
-            finally:
-                comfy.ops.uncast_bias_weight(self, weight, bias, offload_stream)
         else:
             out = super().forward(x)
         if residual is not None:
@@ -135,8 +83,8 @@ class TemporalIsolatedGroupNorm(ops.GroupNorm):
         return super().forward(x)
 
 
-def group_norm_3d(num_channels):
-    return TemporalIsolatedGroupNorm(num_groups=32, num_channels=num_channels, eps=1e-6, affine=True)
+def group_norm_3d(num_channels, num_groups=32, eps=1e-6):
+    return TemporalIsolatedGroupNorm(num_groups=num_groups, num_channels=num_channels, eps=eps, affine=True)
 
 
 class Downsample3D(nn.Module):
@@ -158,14 +106,14 @@ class Downsample3D(nn.Module):
 
 
 class ResnetBlock3D(nn.Module):
-    def __init__(self, in_channels, out_channels=None):
+    def __init__(self, in_channels, out_channels=None, num_groups=32, eps=1e-6):
         super().__init__()
         self.in_channels = in_channels
         out_channels = in_channels if out_channels is None else out_channels
         self.out_channels = out_channels
 
-        self.norm1 = group_norm_3d(in_channels)
-        self.norm2 = group_norm_3d(out_channels)
+        self.norm1 = group_norm_3d(in_channels, num_groups, eps)
+        self.norm2 = group_norm_3d(out_channels, num_groups, eps)
         self.conv1 = CausalConv3d(in_channels, out_channels, kernel_size=3, padding=1)
         self.conv2 = CausalConv3d(out_channels, out_channels, kernel_size=3, padding=1)
         if in_channels != out_channels:
@@ -189,7 +137,7 @@ class ResnetShortcut3D(nn.Module):
 
 
 class EncoderFCN3D(nn.Module):
-    def __init__(self, ch, ch_mult, space_down, time_down, num_res_blocks, in_channels, z_channels, double_z=True, kept_blocks=None):
+    def __init__(self, ch, ch_mult, space_down, time_down, num_res_blocks, in_channels, z_channels, double_z=True, kept_blocks=None, num_groups=32, eps=1e-6):
         super().__init__()
         self.num_levels = len(ch_mult)
         if isinstance(num_res_blocks, int):
@@ -212,6 +160,8 @@ class EncoderFCN3D(nn.Module):
                     block(
                         in_channels=block_in[i_level] if i == 0 else block_mid[i_level],
                         out_channels=block_mid[i_level],
+                        num_groups=num_groups,
+                        eps=eps,
                     )
                 )
             if space_down[i_level] * time_down[i_level] > 1:
@@ -223,7 +173,7 @@ class EncoderFCN3D(nn.Module):
                 )
             self.down.append(down)
 
-        self.norm_out = group_norm_3d(block_out[-1])
+        self.norm_out = group_norm_3d(block_out[-1], num_groups, eps)
         self.conv_out = CausalConv3d(
             block_out[-1],
             2 * z_channels if double_z else z_channels,
@@ -269,7 +219,7 @@ class RotaryEmbeddingND(nn.Module):
         self.register_buffer("inv_freq", inv_freq, persistent=False)
 
     def forward(self, img_ids):
-        # [B, S, n_dim] -> [B, S, 1, pairs, 2, 2] rotation table for the kitchen split-half rope
+        # [B, S, n_dim] -> [B, S, 1, pairs, 2, 2] rotation table for the split-half rope
         angles = (
             self.angle_scale
             * img_ids[:, :, :, None].float()
@@ -283,20 +233,24 @@ class RotaryEmbeddingND(nn.Module):
 
 class FeedForward(nn.Module):
     # Gated SiLU FFN.
-    def __init__(self, dim, mult=4, bias=True, operations=ops):
+    def __init__(self, dim, mult=4, bias=True):
         super().__init__()
         inner_dim = dim * mult
-        self.w1 = operations.Linear(dim, inner_dim * 2, bias=bias)
-        self.w2 = operations.Linear(inner_dim, dim, bias=bias)
+        self.w1 = ops.Linear(dim, inner_dim * 2, bias=bias)
+        self.w2 = ops.Linear(inner_dim, dim, bias=bias)
 
     def forward(self, x, pre_norm, residual, residual_scale):
-        # norm, gated silu and residual addcmul fold into the INT8 kernels
-        h = comfy.ops.linear_input_act(self.w1, x, "rms_norm", act_weight=pre_norm)
-        return comfy.ops.linear_input_act(self.w2, h, "swiglu", residual=residual, residual_scale=residual_scale)
+        h = self.w1(pre_norm(x))
+        half = h.shape[-1] // 2
+        h = F.silu(h[..., :half]) * h[..., half:]
+        out = self.w2(h)
+        if residual is not None:
+            out = out + residual * residual_scale
+        return out
 
 
 class Attention(nn.Module):
-    def __init__(self, heads, dim_head, bias=True, eps=1e-5, operations=ops):
+    def __init__(self, heads, dim_head, bias=True, eps=1e-5):
         super().__init__()
         self.dim_head = dim_head
         self.heads = heads
@@ -305,79 +259,74 @@ class Attention(nn.Module):
         self.norm_k = ops.RMSNorm(dim_head, eps=eps, elementwise_affine=False)
         # unit scale for the fused rms+rope kernel; the qk norms are not affine
         self.register_buffer("qk_norm_scale", torch.ones(dim_head), persistent=False)
-        self.to_qkv = operations.Linear(inner_dim, inner_dim * 3, bias=bias)
-        self.to_out = operations.Linear(inner_dim, inner_dim, bias=bias)
+        self.to_qkv = ops.Linear(inner_dim, inner_dim * 3, bias=bias)
+        self.to_out = ops.Linear(inner_dim, inner_dim, bias=bias)
 
     def forward(self, x, rotary_pos_emb, pre_norm, residual=None, residual_scale=None):
         out = self.attend(x, rotary_pos_emb, pre_norm)
-        return comfy.ops.linear_input_act(self.to_out, out, None, residual=residual, residual_scale=residual_scale)
+        out = self.to_out(out)
+        if residual is not None:
+            out = out + residual * residual_scale
+        return out
 
     def attend(self, x, rotary_pos_emb, pre_norm):
         # [B, L, dim] -> attention output [B, L, dim], before the out-projection
         batch_size, seq_len, _ = x.shape
 
-        qkv = comfy.ops.linear_input_act(self.to_qkv, x, "rms_norm", act_weight=pre_norm)
+        qkv = self.to_qkv(pre_norm(x))
         qkv = qkv.view(batch_size, seq_len, -1, 3 * self.dim_head)
         query, key, value = torch.chunk(qkv, 3, dim=-1)
+        query, key, value = query.contiguous(), key.contiguous(), value.contiguous()
 
         if rotary_pos_emb is not None:
             query, key = self.rms_rope(query, key, rotary_pos_emb)
         else:
-            query = comfy.rmsnorm.rms_norm(query, self.norm_q.weight, self.norm_q.eps)
-            key = comfy.rmsnorm.rms_norm(key, self.norm_k.weight, self.norm_k.eps)
+            query = torch.nn.functional.rms_norm(query, (query.shape[-1],), self.norm_q.weight, self.norm_q.eps)
+            key = torch.nn.functional.rms_norm(key, (key.shape[-1],), self.norm_k.weight, self.norm_k.eps)
 
-        return self.attention(*(t.transpose(1, 2) for t in (query, key, value)))
+        return self.attention(*(t.transpose(1, 2).contiguous() for t in (query, key, value)))
 
     def rms_rope(self, query, key, rotary_pos_emb):
         # fused per-head RMSNorm + partial split-half rope, in place when autograd is off
-        rms_rope = (comfy.quant_ops.ck.rms_rope_split_half if torch.is_grad_enabled()
-                    else comfy.quant_ops.ck.rms_rope_split_half_)
-        # the eager fallback does no device alignment, so a CPU-resident (offloaded)
-        # buffer must be moved to the input's device before the fused call
+        rms_rope = (ck.rms_rope_split_half if torch.is_grad_enabled() else ck.rms_rope_split_half_)
         return rms_rope(query, key, rotary_pos_emb, self.qk_norm_scale.to(query.device),
                         epsilon=self.norm_q.eps, rot_dim=rotary_pos_emb.shape[-3] * 2)
 
     def attention(self, query, key, value):
         # [B, heads, L, dh] (any key length) -> [B, L, dim]
-        # an int8 decoder already accepts int8 numerics; fp16 keeps exact flash
-        if isinstance(self.to_qkv.weight, comfy.ops.QuantizedTensor) and COMFY_KITCHEN_INT8_ATTENTION_IS_AVAILABLE:
-            out = comfy.quant_ops.ck.int8_attention(query, key, value)
-            out = out.transpose(1, 2).reshape(query.shape[0], query.shape[2], -1)
-        else:
-            out = optimized_attention(query, key, value, self.heads, skip_reshape=True)
+        out = attention_function_vae(query, key, value)
+        out = out.transpose(1, 2).reshape(query.shape[0], query.shape[2], -1)
         return torch.nan_to_num(out)
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, heads, dim_head, bias=True, eps=1e-5, operations=ops):
+    def __init__(self, heads, dim_head, bias=True, eps=1e-5):
         super().__init__()
         dim = heads * dim_head
         self.norm1 = ops.RMSNorm(dim, elementwise_affine=True, eps=eps)
-        self.attn = Attention(heads=heads, dim_head=dim_head, bias=bias, eps=eps, operations=operations)
+        self.attn = Attention(heads=heads, dim_head=dim_head, bias=bias, eps=eps)
         self.scale1 = nn.Parameter(torch.empty(dim))
         self.norm2 = ops.RMSNorm(dim, elementwise_affine=True, eps=eps)
-        self.ff = FeedForward(dim=dim, bias=bias, operations=operations)
+        self.ff = FeedForward(dim=dim, bias=bias)
         self.scale2 = nn.Parameter(torch.empty(dim))
 
     def _residual_scale(self, scale, x):
-        # cast_to_input always copies, defeating the kernels' identity-keyed caches
         if scale.dtype == x.dtype and scale.device == x.device:
             return scale
-        return comfy.ops.cast_to_input(scale, x)
+        return scale.to(x)
 
     def forward(self, x, rotary_pos_emb=None):
         return self.post_attention(self.attn.attend(x, rotary_pos_emb, self.norm1), x)
 
     def post_attention(self, out, x):
         # out-projection and feed-forward, each adding its scaled residual
-        x = comfy.ops.linear_input_act(self.attn.to_out, out, None,
-                                       residual=x, residual_scale=self._residual_scale(self.scale1, x))
+        x = self.attn.to_out(out) + x * self._residual_scale(self.scale1, x)
         return self.ff(x, pre_norm=self.norm2, residual=x, residual_scale=self._residual_scale(self.scale2, x))
 
 
 class ViT3DDecoder(nn.Module):
     def __init__(self, patch_size=16, patch_size_t=4, in_channels=24, out_channels=3, num_layers=36, heads=32, dim_head=64, rope_theta=100.0,
-                 rope_dim_ratio=0.75, rope_dims=3, bias=True, eps=1e-5, num_register_tokens=4, operations=ops):
+                 rope_dim_ratio=0.75, rope_dims=3, bias=True, eps=1e-5, num_register_tokens=4):
         super().__init__()
         dim = heads * dim_head
         self.patch_size = patch_size
@@ -393,7 +342,7 @@ class ViT3DDecoder(nn.Module):
         self.register_buffer("mask_token", torch.empty(1, 1, dim))
 
         self.transformer_blocks = nn.ModuleList(
-            [TransformerBlock(heads=heads, dim_head=dim_head, bias=bias, eps=eps, operations=operations)
+            [TransformerBlock(heads=heads, dim_head=dim_head, bias=bias, eps=eps)
              for _ in range(num_layers)]
         )
 
@@ -411,7 +360,7 @@ class ViT3DDecoder(nn.Module):
         num_patches = h.shape[1]
         num_suffix = 1 + self.num_register_tokens
 
-        h = torch.cat([h, comfy.ops.cast_to_input(self.register_tokens, h).expand(B, -1, -1), torch.zeros_like(h[:, 0:1, :])], dim=1)
+        h = torch.cat([h, self.register_tokens.to(h).expand(B, -1, -1), torch.zeros_like(h[:, 0:1, :])], dim=1)
 
         img_ids = self._token_ids(latent_T, latent_H, latent_W, x.device, x.dtype).expand(B, -1, -1)
         suffix_ids = torch.zeros((B, num_suffix, self.pos_embed.n_dim), device=x.device, dtype=img_ids.dtype)
@@ -454,20 +403,20 @@ class NonCausalViT3DDecoder(nn.Module):
 
     def __init__(self, patch_size=16, patch_size_t=4, in_channels=24, out_channels=3, num_layers=24, heads=32, dim_head=64,
                  rope_theta=100.0, rope_dim_ratio=0.75, bias=True, eps=1e-5, num_register_tokens=4,
-                 window=16, block=5, time_shift=2, frames_to_trim=3, operations=ops):
+                 window=16, block=5, time_shift=2, frames_to_trim=3):
         super().__init__()
         dim = heads * dim_head
         self.patch_size, self.patch_size_t, self.out_channels = patch_size, patch_size_t, out_channels
         self.heads, self.dim_head, self.dim = heads, dim_head, dim
         self.window, self.block, self.time_shift, self.frames_to_trim = window, block, time_shift, frames_to_trim
         self.num_global = num_register_tokens + 1
-        self.x_embedder = operations.Linear(in_channels, dim, bias=bias)
+        self.x_embedder = ops.Linear(in_channels, dim, bias=bias)
         self.register_tokens = nn.Parameter(torch.empty(1, num_register_tokens, dim))
         self.blocks = nn.ModuleList(
-            [TransformerBlock(heads=heads, dim_head=dim_head, bias=bias, eps=eps, operations=operations)
+            [TransformerBlock(heads=heads, dim_head=dim_head, bias=bias, eps=eps)
              for _ in range(num_layers)])
         self.norm_out = ops.LayerNorm(dim, eps=eps)
-        self.proj_out = operations.Linear(dim, out_channels * patch_size_t * patch_size * patch_size, bias=bias)
+        self.proj_out = ops.Linear(dim, out_channels * patch_size_t * patch_size * patch_size, bias=bias)
         self.pos_embed = RotaryEmbeddingND(int(dim_head * rope_dim_ratio), rope_theta, n_dim=3)
 
     def _build_geometry(self, T, H, W):
@@ -528,7 +477,7 @@ class NonCausalViT3DDecoder(nn.Module):
                    sh["blocks_at"]) for sh in geo["shifts"]]
         x = torch.empty(rows[-1][1], D, dtype=z.dtype, device=dev)
         x[geo["tok"].to(dev)] = self.x_embedder(z[0].permute(1, 2, 3, 0).reshape(-1, C))
-        x[geo["glob"].to(dev)] = torch.cat([comfy.ops.cast_to_input(self.register_tokens[0], x), x.new_zeros(1, D)], 0).repeat(len(rows), 1)
+        x[geo["glob"].to(dev)] = torch.cat([self.register_tokens[0].to(x), x.new_zeros(1, D)], 0).repeat(len(rows), 1)
         q, k, v = (torch.empty(R * slot_rows, heads, dh, dtype=z.dtype, device=dev) for _ in range(3))
         attn_out = torch.empty(R * slot_rows, D, dtype=z.dtype, device=dev)
         for li, blk in enumerate(self.blocks):
@@ -536,16 +485,15 @@ class NonCausalViT3DDecoder(nn.Module):
             for b, (r0, r1) in enumerate(rows):
                 s0 = (b % R) * slot_rows
                 s1 = s0 + r1 - r0
-                qkv = comfy.ops.linear_input_act(attn.to_qkv, x[r0:r1], "rms_norm", act_weight=blk.norm1)
+                qkv = blk.attn.to_qkv(blk.norm1(x[r0:r1]))
                 qq, kk, vv = qkv.view(1, r1 - r0, heads, 3 * dh).chunk(3, -1)
                 qq, kk = attn.rms_rope(qq, kk, self.pos_embed(ids[None, r0:r1].to(z.dtype)))
                 q[s0:s1], k[s0:s1], v[s0:s1] = qq[0], kk[0], vv[0]
                 for qi, ki in windows_at[b]:
-                    attn_out[qi] = attn.attention(*(t.transpose(1, 2) for t in (q[qi], k[ki], v[ki])))
+                    attn_out[qi] = attn.attention(*(t[None].transpose(1, 2).contiguous() for t in (q[qi], k[ki], v[ki])))[0]
                 # the global rows attend to their whole block: too few queries to be worth re-quantizing the block
                 gs = gslot[b]
-                attn_out[gs] = optimized_attention(*(t[None].transpose(1, 2) for t in (q[gs], k[s0:s1], v[s0:s1])),
-                                                   heads, skip_reshape=True)[0]
+                attn_out[gs] = attention_function_vae(*(t[None].transpose(1, 2).contiguous() for t in (q[gs], k[s0:s1], v[s0:s1]))).transpose(1, 2).reshape(-1, D)
                 for c in blocks_at[b]:
                     c0, c1 = rows[c]
                     cs = (c % R) * slot_rows
@@ -562,36 +510,48 @@ class NonCausalViT3DDecoder(nn.Module):
 
 # Full VAE
 
-class MiniMaxH3VideoVAE(nn.Module):
+class MiniMaxH3VideoVAE(nn.Module, ProcessLatent, ConfigMixin):
+    config_name = "config.json"
     comfy_has_chunked_io = True
 
+    @register_to_config
     def __init__(
         self,
         in_channels=3,
-        out_ch=3,
-        ch=128,
-        embed_dim=24,
-        z_channels=24,
-        ch_mult=(1, 2, 2, 4, 4, 8),
-        num_res_blocks=2,
-        space_down=(2, 2, 2, 2, 1, 1),
-        time_down=(1, 2, 2, 1, 1, 1),
+        out_channels=3,
+        latent_channels=24,
+        block_out_channels=(128, 256, 256, 512, 512, 1024),
+        layers_per_block=2,
+        spatial_downsample_factors=(2, 2, 2, 2, 1, 1),
+        temporal_downsample_factors=(1, 2, 2, 1, 1, 1),
+        norm_num_groups=32,
+        norm_eps=1e-6,
+        decoder_num_layers=36,
+        decoder_num_attention_heads=32,
+        decoder_attention_head_dim=64,
+        decoder_num_register_tokens=4,
+        decoder_ffn_mult=4,
+        decoder_rope_theta=100.0,
+        decoder_rope_dim_ratio=0.75,
+        decoder_norm_eps=1e-5,
         clip_length=17,
         token_drop=3,
         tile_size=256,
         tile_overlap_min=64,
         tiling=True,
-        operations=ops,
-        num_layers=36,
         still_frame=None,
-        encoder_kept_blocks=None,
         encoder=True,
         decoder=True,
         noncausal_decoder=False,
     ):
         super().__init__()
-        self.vae_ratio = int(math.prod(space_down))
-        self.vae_ratio_t = int(math.prod(time_down))
+        self.vae_ratio = int(math.prod(spatial_downsample_factors))
+        self.vae_ratio_t = int(math.prod(temporal_downsample_factors))
+
+        ch = block_out_channels[0]
+        ch_mult = [c // ch for c in block_out_channels]
+        space_down = list(spatial_downsample_factors)
+        time_down = list(temporal_downsample_factors)
 
         # temporal chunking parameters
         self.clip_length = clip_length
@@ -614,28 +574,34 @@ class MiniMaxH3VideoVAE(nn.Module):
         if encoder:
             self.encoder = EncoderFCN3D(
                 ch=ch,
-                ch_mult=list(ch_mult),
-                space_down=list(space_down),
-                time_down=list(time_down),
-                num_res_blocks=num_res_blocks,
+                ch_mult=ch_mult,
+                space_down=space_down,
+                time_down=time_down,
+                num_res_blocks=layers_per_block,
                 in_channels=in_channels,
-                z_channels=z_channels,
+                z_channels=latent_channels,
                 double_z=True,
-                kept_blocks=encoder_kept_blocks,
+                num_groups=norm_num_groups,
+                eps=norm_eps,
             )
-            self.quant_conv = ops.Conv3d(z_channels * 2, 2 * embed_dim, 1)
+            self.quant_conv = ops.Conv3d(latent_channels * 2, 2 * latent_channels, 1)
         # Sol-H3-VAE: a distilled decoder that takes the whole clip at once, no tiling or temporal chunking
         self.noncausal = noncausal_decoder
         if decoder:
-            self.post_quant_conv = ops.Conv3d(embed_dim, z_channels, 1)
+            self.post_quant_conv = ops.Conv3d(latent_channels, latent_channels, 1)
             decoder_cls = NonCausalViT3DDecoder if noncausal_decoder else ViT3DDecoder
             self.decoder = decoder_cls(
                 patch_size=self.vae_ratio,
                 patch_size_t=self.vae_ratio_t,
-                in_channels=z_channels,
-                out_channels=out_ch,
-                num_layers=num_layers,
-                operations=operations,
+                in_channels=latent_channels,
+                out_channels=out_channels,
+                num_layers=decoder_num_layers,
+                heads=decoder_num_attention_heads,
+                dim_head=decoder_attention_head_dim,
+                rope_theta=decoder_rope_theta,
+                rope_dim_ratio=decoder_rope_dim_ratio,
+                num_register_tokens=decoder_num_register_tokens,
+                eps=decoder_norm_eps,
             )
 
         self.register_buffer("latents_mean", torch.tensor(LATENTS_MEAN))
@@ -766,7 +732,7 @@ class MiniMaxH3VideoVAE(nn.Module):
 
     def _decode_tile_row(self, z_row, x_idx, x_len):
         # a few tiles per decoder call (~7%); each extra tile holds ~100 MB of activations
-        free = comfy.model_management.get_free_memory(z_row.device)
+        free = memory_management.get_free_memory(z_row.device)
         batch = int(max(1, min(4, free // (128 * 2**20 * z_row.shape[0]))))
         slices = [z_row[..., j_pos // self.vae_ratio:(j_pos + j_len) // self.vae_ratio] for j_pos, j_len in zip(x_idx, x_len)]
         for k in range(0, len(slices), batch):
@@ -885,7 +851,7 @@ class MiniMaxH3VideoVAE(nn.Module):
         # the whole clip decodes in one pass; blocks of finalized frames stream out as they come off the head
         if output_buffer is None:
             output_buffer = torch.empty(self.decode_output_shape(z.shape), dtype=torch.float32,
-                                        device=comfy.model_management.intermediate_device())
+                                        device=memory_management.intermediate_device())
         still = z.shape[2] == 1
         if still:
             # a lone latent decodes badly here too; the first frame of a full block of copies is as good as
@@ -906,7 +872,7 @@ class MiniMaxH3VideoVAE(nn.Module):
         if output_buffer is None:
             # finalized chunks stream out of VRAM so the full video never sits on the GPU
             output_buffer = torch.empty(self.decode_output_shape(z.shape), dtype=torch.float32,
-                                        device=comfy.model_management.intermediate_device())
+                                        device=memory_management.intermediate_device())
 
         pad_tokens, num_chunks = self._decode_temporal_chunks(z.shape[2])
         if pad_tokens > 0:
@@ -960,7 +926,6 @@ class MiniMaxH3VideoVAE(nn.Module):
             del clip_dec, clip_z, clip_dec_chunk
 
         return dec
-
 
     def encode(self, x, device=None):
         # x: [B, 3, T, H, W] in [-1, 1] -> normalized latents [B, 24, T_lat, H/16, W/16]
@@ -1036,20 +1001,20 @@ class H3ImageVAE(MiniMaxH3VideoVAE):
 class PH3ImageVAE(H3ImageVAE):
     """p-h3-image: a 3D-rope ViT decoder at a fixed time coordinate."""
 
-    def __init__(self, operations=ops, num_layers=36):
+    def __init__(self, num_layers=36):
         super().__init__()
         self.post_quant_conv = ops.Conv3d(24, 24, 1)
-        self.decoder = PH3ImageDecoder(patch_size=self.vae_ratio, num_layers=num_layers, operations=operations)
+        self.decoder = PH3ImageDecoder(patch_size=self.vae_ratio, num_layers=num_layers)
 
 
 class MiniMaxH3ImageVAE(H3ImageVAE):
     """MiniMax-H3-Image: a 2D ViT decoder (16 heads, 2D rope over half the head)."""
 
-    def __init__(self, operations=ops, num_layers=24):
+    def __init__(self, num_layers=24):
         super().__init__()
         self.post_quant_conv = ops.Conv2d(24, 24, 1)
         self.decoder = ViT3DDecoder(patch_size=self.vae_ratio, patch_size_t=1, num_layers=num_layers, heads=16,
-                                    rope_dim_ratio=0.5, rope_dims=2, operations=operations)
+                                    rope_dim_ratio=0.5, rope_dims=2)
 
     def _decode_pixels(self, z):
         # the 2D post-quant conv takes the single frame; the decoder keeps the video layout with T = 1
