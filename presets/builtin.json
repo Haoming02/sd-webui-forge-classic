@@ -101,5 +101,14 @@
         "t2i"  : {"sampler": "Heun", "scheduler": "Linear Quadratic", "step": 30, "cfg": 5.0, "width": 0, "height": 0, "batch_size": 1, "shift": 5.0},
         "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 30, "cfg": 5.0, "width": 0, "height": 0, "shift": 5.0},
         "i2i"  : {"sampler": "Heun", "scheduler": "Linear Quadratic", "step": 30, "cfg": 5.0, "width": 0, "height": 0, "batch_size": 1, "shift": 5.0}
+    },
+    {
+        "name" : "MiniMax-H3",
+        "arch" : "minimax",
+        "shift": true,
+        "t2i"  : {"sampler": "Res Multistep", "scheduler": "Simple", "step": 20, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 12.0},
+        "hr"   : {"sampler": "Use same sampler", "scheduler": "Use same scheduler", "step": 20, "cfg": 1.0, "width": 0, "height": 0, "shift": 12.0},
+        "i2i"  : {"sampler": "Res Multistep", "scheduler": "Simple", "step": 20, "cfg": 1.0, "width": 0, "height": 0, "batch_size": 1, "shift": 12.0},
+        "fps"  : 24
     }
 ]
