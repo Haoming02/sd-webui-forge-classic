@@ -53,21 +53,26 @@ class MiniMaxH3Engine:
             entries.append((151643, 1.0))
         return [entries]
 
-    def __call__(self, texts: list[str], images: list[torch.Tensor] = []) -> list[torch.Tensor]:
+    def __call__(self, texts: list[str], images=()):
         if any(emphasis.uses_emphasis(text) for text in texts):
             dynamic_args.last_extra_generation_params["Emphasis"] = "None"
 
-        zs: list[torch.Tensor] = []
-        cache: dict[str, torch.Tensor] = {}
+        zs = []
+        cache = {}
 
         for line in texts:
-            if line in cache:
-                cond = cache[line]
-            else:
+            if line not in cache:
                 chunk = self._tokenize_with_weights(line, images)
-                cond = self.text_encoder.encode_token_weights(chunk)[0]
+                cond = self.text_encoder.encode_token_weights(chunk)[0][0]
+                if images:
+                    # The first-frame vision block includes both Qwen boundary tokens.
+                    start = chunk[0].index((VISION_START, 1.0))
+                    end = chunk[0].index((VISION_END, 1.0)) + 1
+                    tags = torch.ones(cond.shape[0], dtype=torch.long)
+                    tags[start : end + cond.shape[0] - len(chunk[0])] = 0
+                    cond = {"crossattn": cond, "vector": tags}
                 cache[line] = cond
 
-            zs.extend(cond)
+            zs.append(cache[line])
 
         return zs
