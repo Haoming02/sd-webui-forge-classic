@@ -621,9 +621,10 @@ class MiniMaxH3VideoVAE(nn.Module, ProcessLatent, ConfigMixin):
         return x.add(1.0).mul_(0.5).sub_(self.pixel_mean.to(x)).div_(self.pixel_std.to(x))
 
     def _finalize_pixels(self, part):
-        # raw decoder output -> float32 pixels in [0, 1] (the VAE wrapper's process_output is identity)
+        # raw decoder output -> float32 pixels in [-1, 1] (Forge's VAE wrapper maps it back to [0, 1])
         part = part * self.pixel_std.to(device=part.device, dtype=torch.float32)
-        return part.add_(self.pixel_mean.to(device=part.device, dtype=torch.float32)).clamp_(0.0, 1.0)
+        part = part.add_(self.pixel_mean.to(device=part.device, dtype=torch.float32)).clamp_(0.0, 1.0)
+        return part.mul_(2.0).sub_(1.0)
 
     def decode_output_shape(self, input_shape):
         b, c, t, h, w = input_shape
