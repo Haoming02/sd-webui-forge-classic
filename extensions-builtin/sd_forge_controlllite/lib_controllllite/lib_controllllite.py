@@ -54,7 +54,6 @@ def load_control_net_lllite_patch(ctrl_sd: dict, cond_image: torch.Tensor, multi
         else:
             depth = 1
 
-        # The checkpoint supplies all parameters. Skip random initialization.
         with torch.device("meta"):
             module = LLLiteModule(
                 name=module_name,
@@ -68,6 +67,7 @@ def load_control_net_lllite_patch(ctrl_sd: dict, cond_image: torch.Tensor, multi
                 start_step=start_step,
                 end_step=end_step,
             )
+
         load_state_dict(module, weights)
         modules[module_name] = module.eval().to(dtype=model_dtype)
         if len(modules) == 1:
