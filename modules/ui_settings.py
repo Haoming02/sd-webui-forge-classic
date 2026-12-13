@@ -49,11 +49,11 @@ def create_setting_component(key, is_quicksettings=False):
 
     if comp == gr.State:
         return gr.State(fun())
-    elif comp == FormRow:
+    elif isinstance(comp, type) and issubclass(comp, gr.Row):
         global CURRENT_ROW
 
         if CURRENT_ROW is None:
-            CURRENT_ROW = FormRow()
+            CURRENT_ROW = comp()  
             CURRENT_ROW.__enter__()
         else:
             CURRENT_ROW.__exit__()
