@@ -54,18 +54,20 @@ def load_control_net_lllite_patch(ctrl_sd: dict, cond_image: torch.Tensor, multi
         else:
             depth = 1
 
-        module = LLLiteModule(
-            name=module_name,
-            is_conv2d=weights["down.0.weight"].ndim == 4,
-            in_dim=weights["down.0.weight"].shape[1],
-            depth=depth,
-            cond_emb_dim=weights["conditioning1.0.weight"].shape[0] * 2,
-            mlp_dim=weights["down.0.weight"].shape[0],
-            multiplier=multiplier,
-            num_steps=num_steps,
-            start_step=start_step,
-            end_step=end_step,
-        )
+        with torch.device("meta"):
+            module = LLLiteModule(
+                name=module_name,
+                is_conv2d=weights["down.0.weight"].ndim == 4,
+                in_dim=weights["down.0.weight"].shape[1],
+                depth=depth,
+                cond_emb_dim=weights["conditioning1.0.weight"].shape[0] * 2,
+                mlp_dim=weights["down.0.weight"].shape[0],
+                multiplier=multiplier,
+                num_steps=num_steps,
+                start_step=start_step,
+                end_step=end_step,
+            )
+
         load_state_dict(module, weights)
         modules[module_name] = module.eval().to(dtype=model_dtype)
         if len(modules) == 1:
@@ -171,14 +173,18 @@ def load_control_net_lllite_patch(ctrl_sd: dict, cond_image: torch.Tensor, multi
             for d in self.modules.keys():
                 self.modules[d] = self.modules[d].to(device)
 
-            self._cond_image_original = self._cond_image_original.to(device)
+            original = self._cond_image_original
+            self._cond_image_original = original.to(device)
+            for module in self.modules.values():
+                if module.cond_image is original:
+                    module.cond_image = self._cond_image_original
             for key in list(self._lllite_tiled_cache.keys()):
                 for bid in list(self._lllite_tiled_cache[key].keys()):
                     self._lllite_tiled_cache[key][bid] = self._lllite_tiled_cache[key][bid].to(device)
 
             return self
 
-    return control_net_lllite_patch(modules, cond_image.detach().clone())
+    return control_net_lllite_patch(modules, cond_image)
 
 
 class LLLiteModule(nn.Module):
