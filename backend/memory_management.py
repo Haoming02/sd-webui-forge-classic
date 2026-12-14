@@ -61,8 +61,6 @@ class CPUState(Enum):
     MPS = 2
 
 
-# Determine VRAM State
-lowvram_available = True
 vram_state = VRAMState.NORMAL_VRAM
 set_vram_to = VRAMState.NORMAL_VRAM
 cpu_state = CPUState.GPU
@@ -99,17 +97,6 @@ if args.deterministic:
     logger.info("Using deterministic algorithms for PyTorch")
     torch.use_deterministic_algorithms(True, warn_only=True)
 
-directml_enabled = False
-if args.directml is not None:
-    logger.warning("torch-directml barely works; please don't use it, there are better options...")
-    import torch_directml
-
-    directml_enabled = True
-    device_index: int = max(0, args.directml)
-    directml_device = torch_directml.device(device_index)
-    logger.info("Using directml with device: {}".format(torch_directml.device_name(device_index)))
-    lowvram_available = False
-
 
 try:
     _ = torch.xpu.device_count()
@@ -142,8 +129,6 @@ def is_amd() -> bool:
 
 
 def get_torch_device() -> torch.device:
-    if directml_enabled:
-        return directml_device
     if cpu_state is CPUState.MPS:
         return torch.device("mps")
     if cpu_state is CPUState.CPU:
@@ -162,10 +147,7 @@ def get_total_memory(dev: torch.device = None, torch_total_too: bool = False):
         mem_total = psutil.virtual_memory().total
         mem_total_torch = mem_total
     else:
-        if directml_enabled:
-            mem_total = 1024 * 1024 * 1024  # TODO
-            mem_total_torch = mem_total
-        elif is_intel_xpu():
+        if is_intel_xpu():
             stats = torch.xpu.memory_stats(dev)
             mem_reserved = stats["reserved_bytes.all.current"]
             mem_total_xpu = torch.xpu.get_device_properties(dev).total_memory
@@ -212,12 +194,18 @@ if args.disable_xformers:
     XFORMERS_IS_AVAILABLE = False
 else:
     try:
-        import xformers
-        import xformers.ops  # noqa: F401
-
-        XFORMERS_IS_AVAILABLE = xformers._has_cpp_library
+        import mslk  # noqa: F401
+        import mslk.attention.fmha  # noqa: F401
     except Exception:
-        XFORMERS_IS_AVAILABLE = False
+        try:
+            import xformers  # noqa: F401
+            import xformers.ops  # noqa: F401
+        except Exception:
+            XFORMERS_IS_AVAILABLE = False
+        else:
+            XFORMERS_IS_AVAILABLE = True
+    else:
+        XFORMERS_IS_AVAILABLE = True
 
 XFORMERS_ENABLED_VAE = XFORMERS_IS_AVAILABLE or args.force_xformers_vae
 
@@ -345,7 +333,7 @@ if ENABLE_PYTORCH_ATTENTION:
 PRIORITIZE_FP16 = False
 
 try:
-    if args.fast_fp16 and (is_nvidia() or is_amd()):
+    if (args.fast_fp16 or args.fast_fp16_excl_bf16) and (is_nvidia() or is_amd()):
         torch.backends.cuda.matmul.allow_fp16_accumulation = True
         logger.info("allow_fp16_accumulation: {}".format(torch.backends.cuda.matmul.allow_fp16_accumulation))
         PRIORITIZE_FP16 = True
@@ -364,7 +352,6 @@ except Exception:
 
 if args.lowvram:
     set_vram_to = VRAMState.LOW_VRAM
-    lowvram_available = True
 elif args.novram:
     set_vram_to = VRAMState.NO_VRAM
 elif args.highvram or args.gpu_only:
@@ -376,9 +363,8 @@ if args.force_fp32:
 else:
     FORCE_FP32 = False
 
-if lowvram_available:
-    if set_vram_to in (VRAMState.LOW_VRAM, VRAMState.NO_VRAM):
-        vram_state = set_vram_to
+if set_vram_to in (VRAMState.LOW_VRAM, VRAMState.NO_VRAM):
+    vram_state = set_vram_to
 
 if cpu_state is not CPUState.GPU:
     vram_state = VRAMState.DISABLED
@@ -588,10 +574,7 @@ def minimum_inference_memory() -> float:
 
 
 def free_memory(memory_required: float, device: torch.device, keep_loaded: list["LoadedModel"] = []):
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    elif torch.xpu.is_available():
-        torch.xpu.synchronize()
+    synchronize()
 
     cleanup_models_gc()
     unloaded_model = []
@@ -700,7 +683,7 @@ def load_models_gpu(models: list["ModelPatcher"], memory_required: float = 0, fo
         else:
             vram_set_state = vram_state
         lowvram_model_memory = 0
-        if lowvram_available and vram_set_state in (VRAMState.LOW_VRAM, VRAMState.NORMAL_VRAM) and not force_full_load:
+        if vram_set_state in (VRAMState.LOW_VRAM, VRAMState.NORMAL_VRAM) and not force_full_load:
             loaded_memory = loaded_model.model_loaded_memory()
             current_free_mem = get_free_memory(torch_dev) + loaded_memory
 
@@ -832,8 +815,10 @@ def unet_dtype(device: torch.device = None, model_params: int = 0, supported_dty
         if model_params * 2 > free_model_memory:
             return weight_dtype
 
-    if PRIORITIZE_FP16 or weight_dtype == torch.float16:
-        if torch.float16 in supported_dtypes and should_use_fp16(device=device, model_params=model_params):
+    if torch.float16 in supported_dtypes and should_use_fp16(device=device, model_params=model_params):
+        if weight_dtype is torch.float16:
+            return torch.float16
+        elif PRIORITIZE_FP16 and not (args.fast_fp16_excl_bf16 and weight_dtype is torch.bfloat16):
             return torch.float16
 
     for dt in supported_dtypes:
@@ -915,7 +900,7 @@ def text_encoder_initial_device(load_device: torch.device, offload_device: torch
         return offload_device
 
 
-def text_encoder_dtype(device=None) -> torch.dtype:
+def text_encoder_dtype(device: torch.device = None, weight_dtype: torch.dtype = None) -> torch.dtype:
     if args.fp8_e4m3fn_text_enc:
         return torch.float8_e4m3fn
     if args.fp8_e5m2_text_enc:
@@ -926,6 +911,11 @@ def text_encoder_dtype(device=None) -> torch.dtype:
         return torch.bfloat16
     if args.fp32_text_enc:
         return torch.float32
+
+    if device is None:
+        device = text_encoder_device()
+    if weight_dtype is torch.bfloat16 and should_use_bf16(device):
+        return torch.bfloat16
 
     return torch.float16
 
@@ -982,8 +972,6 @@ def supports_cast(device: torch.device, dtype: torch.dtype) -> bool:
         return True
     if dtype == torch.float16:
         return True
-    if directml_enabled:
-        return False
     if dtype == torch.bfloat16:
         return True
     if is_device_mps(device):
@@ -1016,8 +1004,6 @@ def device_supports_non_blocking(device: torch.device) -> bool:
         return False
     if args.deterministic:
         return False
-    if directml_enabled:
-        return False
     return True
 
 
@@ -1048,8 +1034,6 @@ def xformers_enabled() -> bool:
         return False
     if is_intel_xpu():
         return False
-    if directml_enabled:
-        return False
     return XFORMERS_IS_AVAILABLE
 
 
@@ -1057,8 +1041,6 @@ def xformers_enabled_vae() -> bool:
     if cpu_state is not CPUState.GPU:
         return False
     if is_intel_xpu():
-        return False
-    if directml_enabled:
         return False
     return XFORMERS_ENABLED_VAE
 
@@ -1130,10 +1112,7 @@ def get_free_memory(dev: torch.device = None, torch_free_too: bool = False) -> i
         mem_free_total = psutil.virtual_memory().available
         mem_free_torch = mem_free_total
     else:
-        if directml_enabled:
-            mem_free_total = 1024 * 1024 * 1024  # TODO
-            mem_free_torch = mem_free_total
-        elif is_intel_xpu():
+        if is_intel_xpu():
             stats = torch.xpu.memory_stats(dev)
             mem_active = stats["active_bytes.all.current"]
             mem_reserved = stats["reserved_bytes.all.current"]
@@ -1188,10 +1167,6 @@ def is_device_cuda(device: torch.device) -> bool:
     return is_device_type(device, "cuda")
 
 
-def is_directml_enabled() -> bool:
-    return directml_enabled
-
-
 def should_use_fp16(device: torch.device = None, model_params: int = 0, prioritize_performance: bool = True, manual_cast: bool = False) -> bool:
     if device is not None and is_device_cpu(device):
         return False
@@ -1201,9 +1176,6 @@ def should_use_fp16(device: torch.device = None, model_params: int = 0, prioriti
 
     if FORCE_FP32:
         return False
-
-    if is_directml_enabled():
-        return True
 
     if (device is not None and is_device_mps(device)) or mps_mode():
         return True
@@ -1253,9 +1225,6 @@ def should_use_bf16(device: torch.device = None, model_params: int = 0, prioriti
         return False
 
     if FORCE_FP32:
-        return False
-
-    if directml_enabled:
         return False
 
     if (device is not None and is_device_mps(device)) or mps_mode():
@@ -1360,9 +1329,6 @@ def supports_int8_compute(device: torch.device = None) -> bool:
     if is_intel_xpu():
         return False
 
-    if is_directml_enabled():
-        return False
-
     return True
 
 
@@ -1371,9 +1337,6 @@ def supports_fp64(device: torch.device = None) -> bool:
         return False
 
     if is_intel_xpu():
-        return False
-
-    if is_directml_enabled():
         return False
 
     return True
@@ -1397,6 +1360,17 @@ def lora_compute_dtype(device: torch.device) -> torch.dtype:
 
     LORA_COMPUTE_DTYPES[device] = dtype
     return dtype
+
+
+def synchronize():
+    if cpu_mode():
+        return
+    if is_intel_xpu():
+        torch.xpu.synchronize()
+    elif mps_mode():
+        torch.mps.synchronize()
+    elif torch.cuda.is_available():
+        torch.cuda.synchronize()
 
 
 signal_empty_cache = False
@@ -1529,7 +1503,7 @@ def discard_cuda_async_error():
         a = torch.tensor([1], dtype=torch.uint8, device=get_torch_device())
         b = torch.tensor([1], dtype=torch.uint8, device=get_torch_device())
         _ = a + b
-        torch.cuda.synchronize()
+        synchronize()
     except torch.AcceleratorError:
         pass
 
@@ -1609,3 +1583,21 @@ try:
             NVIDIA_CONV3D_WORKAROUND = True
 except Exception:
     pass
+
+
+# region cu130
+
+
+if is_nvidia():
+    device = get_torch_device()
+    cuda_version = torch.version.cuda
+    if device.type == "cuda" and int(cuda_version.split(".")[0]) < 13:
+        capability = torch.cuda.get_device_capability(device)
+        if capability >= (7, 5):
+            logger.warning(f"""Warning\n
+========================================================================
+Your GPU has compute capability {capability} but PyTorch is using CUDA {cuda_version}
+Performance might be degraded...
+Please upgrade PyTorch to cu130 or newer (update your NVIDIA driver if needed)
+========================================================================
+            """)

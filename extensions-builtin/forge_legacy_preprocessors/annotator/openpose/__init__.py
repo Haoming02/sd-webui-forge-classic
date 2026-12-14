@@ -8,43 +8,36 @@
 
 
 import os
+from threading import Lock
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
-import torch
+from typing import Callable, List, Optional, Tuple, Union
+
 import numpy as np
-from . import util
-from .body import Body, BodyResult, Keypoint
-from .hand import Hand
-from .face import Face
-from .types import HandResult, FaceResult, HumanPoseResult, AnimalPoseResult
-from modules import devices
+import torch
 from annotator.annotator_path import models_path
+
+from modules import devices
+
+from . import util
 from .animalpose import draw_animalposes
+from .body import Body, BodyResult, Keypoint
+from .face import Face
+from .hand import Hand
+from .types import AnimalPoseResult, FaceResult, HandResult, HumanPoseResult
 
-from typing import Tuple, List, Callable, Union, Optional
-
-body_model_path = (
-    "https://huggingface.co/lllyasviel/Annotators/resolve/main/body_pose_model.pth"
-)
-hand_model_path = (
-    "https://huggingface.co/lllyasviel/Annotators/resolve/main/hand_pose_model.pth"
-)
-face_model_path = (
-    "https://huggingface.co/lllyasviel/Annotators/resolve/main/facenet.pth"
-)
+body_model_path = "https://huggingface.co/lllyasviel/Annotators/resolve/main/body_pose_model.pth"
+hand_model_path = "https://huggingface.co/lllyasviel/Annotators/resolve/main/hand_pose_model.pth"
+face_model_path = "https://huggingface.co/lllyasviel/Annotators/resolve/main/facenet.pth"
 
 remote_onnx_det = "https://huggingface.co/yzd-v/DWPose/resolve/main/yolox_l.onnx"
-remote_onnx_pose = (
-    "https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx"
-)
+remote_onnx_pose = "https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx"
 
 animal_onnx_pose = "https://huggingface.co/bdsqlsz/qinglong_controlnet-lllite/resolve/main/Annotators/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.onnx"
 
 
-def draw_poses(
-    poses: List[HumanPoseResult], H, W, draw_body=True, draw_hand=True, draw_face=True
-):
+def draw_poses(poses: List[HumanPoseResult], H, W, draw_body=True, draw_hand=True, draw_face=True):
     """
     Draw the detected poses on an empty canvas.
 
@@ -118,9 +111,7 @@ def decode_json_as_poses(
     return (
         [
             HumanPoseResult(
-                body=BodyResult(
-                    keypoints=decompress_keypoints(pose.get("pose_keypoints_2d"))
-                ),
+                body=BodyResult(keypoints=decompress_keypoints(pose.get("pose_keypoints_2d"))),
                 left_hand=decompress_keypoints(pose.get("hand_left_keypoints_2d")),
                 right_hand=decompress_keypoints(pose.get("hand_right_keypoints_2d")),
                 face=decompress_keypoints(pose.get("face_keypoints_2d")),
@@ -143,21 +134,11 @@ def encode_poses_as_json(
     https://github.com/CMU-Perceptual-Computing-Lab/openpose/blob/master/doc/02_output.md
     """
 
-    def compress_keypoints(
-        keypoints: Union[List[Keypoint], None]
-    ) -> Union[List[float], None]:
+    def compress_keypoints(keypoints: Union[List[Keypoint], None]) -> Union[List[float], None]:
         if not keypoints:
             return None
 
-        return [
-            value
-            for keypoint in keypoints
-            for value in (
-                [float(keypoint.x), float(keypoint.y), 1.0]
-                if keypoint is not None
-                else [0.0, 0.0, 0.0]
-            )
-        ]
+        return [value for keypoint in keypoints for value in ([float(keypoint.x), float(keypoint.y), 1.0] if keypoint is not None else [0.0, 0.0, 0.0])]
 
     return {
         "people": [
@@ -192,6 +173,7 @@ class OpenposeDetector:
         self.face_estimation = None
 
         self.dw_pose_estimation = None
+        self.dw_pose_lock = Lock()
         self.animal_pose_estimation = None
 
     def load_model(self):
@@ -271,23 +253,15 @@ class OpenposeDetector:
             self.hand_estimation.model.to("cpu")
             self.face_estimation.model.to("cpu")
 
-    def detect_hands(
-        self, body: BodyResult, oriImg
-    ) -> Tuple[Union[HandResult, None], Union[HandResult, None]]:
+    def detect_hands(self, body: BodyResult, oriImg) -> Tuple[Union[HandResult, None], Union[HandResult, None]]:
         left_hand = None
         right_hand = None
         H, W, _ = oriImg.shape
         for x, y, w, is_left in util.handDetect(body, oriImg):
-            peaks = self.hand_estimation(oriImg[y : y + w, x : x + w, :]).astype(
-                np.float32
-            )
+            peaks = self.hand_estimation(oriImg[y : y + w, x : x + w, :]).astype(np.float32)
             if peaks.ndim == 2 and peaks.shape[1] == 2:
-                peaks[:, 0] = np.where(peaks[:, 0] < 1e-6, -1, peaks[:, 0] + x) / float(
-                    W
-                )
-                peaks[:, 1] = np.where(peaks[:, 1] < 1e-6, -1, peaks[:, 1] + y) / float(
-                    H
-                )
+                peaks[:, 0] = np.where(peaks[:, 0] < 1e-6, -1, peaks[:, 0] + x) / float(W)
+                peaks[:, 1] = np.where(peaks[:, 1] < 1e-6, -1, peaks[:, 1] + y) / float(H)
 
                 hand_result = [Keypoint(x=peak[0], y=peak[1]) for peak in peaks]
 
@@ -306,9 +280,7 @@ class OpenposeDetector:
         x, y, w = face
         H, W, _ = oriImg.shape
         heatmaps = self.face_estimation(oriImg[y : y + w, x : x + w, :])
-        peaks = self.face_estimation.compute_peaks_from_heatmaps(heatmaps).astype(
-            np.float32
-        )
+        peaks = self.face_estimation.compute_peaks_from_heatmaps(heatmaps).astype(np.float32)
         if peaks.ndim == 2 and peaks.shape[1] == 2:
             peaks[:, 0] = np.where(peaks[:, 0] < 1e-6, -1, peaks[:, 0] + x) / float(W)
             peaks[:, 1] = np.where(peaks[:, 1] < 1e-6, -1, peaks[:, 1] + y) / float(H)
@@ -316,9 +288,7 @@ class OpenposeDetector:
 
         return None
 
-    def detect_poses(
-        self, oriImg, include_hand=False, include_face=False
-    ) -> List[HumanPoseResult]:
+    def detect_poses(self, oriImg, include_hand=False, include_face=False) -> List[HumanPoseResult]:
         """
         Detect poses in the given image.
             Args:
@@ -357,14 +327,7 @@ class OpenposeDetector:
                 results.append(
                     HumanPoseResult(
                         BodyResult(
-                            keypoints=[
-                                Keypoint(
-                                    x=keypoint.x / float(W), y=keypoint.y / float(H)
-                                )
-                                if keypoint is not None
-                                else None
-                                for keypoint in body.keypoints
-                            ],
+                            keypoints=[Keypoint(x=keypoint.x / float(W), y=keypoint.y / float(H)) if keypoint is not None else None for keypoint in body.keypoints],
                             total_score=body.total_score,
                             total_parts=body.total_parts,
                         ),
@@ -389,9 +352,10 @@ class OpenposeDetector:
         """
         from .wholebody import Wholebody  # DW Pose
 
-        self.load_dw_model()
-
-        with torch.no_grad():
+        # OpenCV DNN sessions keep mutable input buffers.
+        with self.dw_pose_lock, torch.no_grad():
+            if self.dw_pose_estimation is None:
+                self.load_dw_model()
             keypoints_info = self.dw_pose_estimation(oriImg.copy())
             return Wholebody.format_result(keypoints_info)
 

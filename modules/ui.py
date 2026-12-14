@@ -243,7 +243,7 @@ def create_ui():
 
                     elif category == "cfg":
                         with gr.Row():
-                            distilled_cfg_scale = gr.Slider(minimum=1.0, maximum=24.0, step=0.5, label="Distilled CFG Scale", value=3.0, elem_id="txt2img_distilled_cfg_scale", scale=4)
+                            distilled_cfg_scale = gr.Slider(minimum=0.5, maximum=24.0, step=0.05, label="Distilled CFG Scale", value=3.0, elem_id="txt2img_distilled_cfg_scale", scale=4)
                             cfg_scale = gr.Slider(minimum=1.0, maximum=24.0, step=0.5, label="CFG Scale", value=6.0, elem_id="txt2img_cfg_scale", scale=4)
                             cfg_scale.change(fn=use_cfg, inputs=[cfg_scale], outputs=[toprow.negative_prompt], queue=False, show_progress=False)
                             scripts.scripts_txt2img.setup_ui_for_section(category)
@@ -265,15 +265,14 @@ def create_ui():
                                     hr_resize_y = gr.Slider(minimum=0, maximum=4096, step=_STEP, label="Resize height to", value=0, elem_id="txt2img_hr_resize_y")
 
                                 with FormRow(elem_id="txt2img_hires_fix_row_cfg", variant="compact"):
-                                    hr_distilled_cfg = gr.Slider(minimum=1.0, maximum=24.0, step=0.5, label="Hires Distilled CFG Scale", value=3.0, elem_id="txt2img_hr_distilled_cfg")
+                                    hr_distilled_cfg = gr.Slider(minimum=0.5, maximum=24.0, step=0.05, label="Hires Distilled CFG Scale", value=3.0, elem_id="txt2img_hr_distilled_cfg")
                                     hr_cfg = gr.Slider(minimum=1.0, maximum=24.0, step=0.5, label="Hires CFG Scale", value=6.0, elem_id="txt2img_hr_cfg")
 
                                 with FormRow(elem_id="txt2img_hires_fix_row3", variant="compact", visible=shared.opts.hires_fix_show_sampler):
 
                                     def _load_models():
-                                        checkpoints = shared.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short)
-                                        modules = main_entry.module_list.keys() if shared.opts.sd_modules_dropdown_use_short else main_entry.module_map.values()
-                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + list(modules)]
+                                        checkpoints, modules = main_entry.model_choices()
+                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + modules]
 
                                     checkpoints_list, modules_list = _load_models()
 
@@ -456,14 +455,15 @@ def create_ui():
                     paste_button=toprow.paste,
                     tabname="txt2img",
                     source_text_component=toprow.prompt,
-                    source_image_component=None,
+                    negative_prompt_component=toprow.negative_prompt,
                 )
             )
 
             steps = scripts.scripts_txt2img.script("Sampler").steps
 
             no_config(width, height, cfg_scale, distilled_cfg_scale)
-            no_config(hr_second_pass_steps, hr_cfg, hr_distilled_cfg)
+            no_config(hr_sampler_name, hr_scheduler, hr_second_pass_steps)
+            no_config(hr_resize_x, hr_resize_y, hr_cfg, hr_distilled_cfg)
 
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
@@ -474,9 +474,6 @@ def create_ui():
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)
 
         extra_tabs.__exit__()
-
-        if shared.opts.paste_safe_guard:
-            toprow.hook_paste_guard()
 
     scripts.scripts_current = scripts.scripts_img2img
     scripts.scripts_img2img.initialize_scripts(is_img2img=True)
@@ -637,7 +634,7 @@ def create_ui():
 
                     elif category == "cfg":
                         with gr.Row():
-                            distilled_cfg_scale = gr.Slider(minimum=0.0, maximum=24.0, step=0.5, label="Distilled CFG Scale", value=3.0, elem_id="img2img_distilled_cfg_scale", scale=4)
+                            distilled_cfg_scale = gr.Slider(minimum=0.5, maximum=24.0, step=0.05, label="Distilled CFG Scale", value=3.0, elem_id="img2img_distilled_cfg_scale", scale=4)
                             cfg_scale = gr.Slider(minimum=1.0, maximum=24.0, step=0.5, label="CFG Scale", value=6.0, elem_id="img2img_cfg_scale", scale=4)
                             image_cfg_scale = gr.Slider(minimum=0, maximum=3.0, step=0.05, label="Image CFG Scale", value=1.5, elem_id="img2img_image_cfg_scale", visible=False)
                             cfg_scale.change(fn=use_cfg, inputs=[cfg_scale], outputs=[toprow.negative_prompt], queue=False, show_progress=False)
@@ -806,7 +803,7 @@ def create_ui():
                     paste_button=toprow.paste,
                     tabname="img2img",
                     source_text_component=toprow.prompt,
-                    source_image_component=None,
+                    negative_prompt_component=toprow.negative_prompt,
                 )
             )
 
@@ -823,9 +820,6 @@ def create_ui():
         ui_extra_networks.setup_ui(extra_networks_ui_img2img, output_panel.gallery)
 
         extra_tabs.__exit__()
-
-        if shared.opts.paste_safe_guard:
-            toprow.hook_paste_guard()
 
     scripts.scripts_current = None
 

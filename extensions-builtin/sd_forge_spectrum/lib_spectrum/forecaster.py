@@ -103,7 +103,7 @@ class ChebyshevForecaster(nn.Module):
         return self._last_delta_norm
 
     def ready(self) -> bool:
-        return self.t_buf.numel() >= min(self.K, self.M + 2)
+        return self.t_buf.numel() >= 1
 
     def _fit_if_needed(self) -> None:
         if self._coef is not None:

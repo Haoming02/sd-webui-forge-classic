@@ -1,6 +1,7 @@
 import torch
 import torch.nn.functional as F
 
+from backend import memory_management
 from backend.operations import ForgeOperations as ops
 
 CACHE_T = 2
@@ -56,6 +57,8 @@ def strip_apply(fn, x, scale=1, halo=1, out=None, accumulate=False):
         b = min(size, a + step)
         lo = max(0, a - halo)
         y = fn(x.narrow(-2, lo, min(size, b + halo) - lo), lo).narrow(-2, (a - lo) * scale, (b - a) * scale)
+        if memory_management.is_device_mps(x.device):
+            memory_management.synchronize()
         if out is None:
             out = y.new_empty(*y.shape[:-2], size * scale, y.shape[-1])
         if held is not None:

@@ -187,12 +187,15 @@ class ProgressResponse(BaseModel):
     progress: float = Field(title="Progress", description="The progress with a range of 0 to 1")
     eta_relative: float = Field(title="ETA in secs")
     state: dict = Field(title="State", description="The current state snapshot")
-    current_image: str | None = Field(default=None, title="Current image", description="The current image in base64 format. opts.show_progress_every_n_steps is required for this to work.")
+    current_image: str | None = Field(default=None, title="Current image", description="The latest live preview in base64 format when live preview is enabled.")
     textinfo: str | None = Field(default=None, title="Info text", description="Info text used by WebUI.")
 
 
 fields = {}
 for key, metadata in opts.data_labels.items():
+    if key.startswith("_"):
+        continue
+
     value = opts.data.get(key)
     optType = opts.typemap.get(type(metadata.default), type(metadata.default)) if metadata.default else Any
 

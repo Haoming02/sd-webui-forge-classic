@@ -417,6 +417,7 @@ class FilenameGenerator:
         "scheduler": lambda self: self.p and get_sampler_scheduler(self.p, False),
         "model_hash": lambda self: getattr(self.p, "sd_model_hash", shared.sd_model.sd_model_hash),
         "model_name": lambda self: sanitize_filename_part(shared.sd_model.sd_checkpoint_info.name_for_extra, replace_spaces=False),
+        "model_architecture": lambda self: opts.forge_preset.upper(),
         "date": lambda self: datetime.datetime.now().strftime("%Y-%m-%d"),
         "datetime": lambda self, *args: self.datetime(*args),  # accepts formats: [datetime], [datetime<Format>], [datetime<Format><Time Zone>]
         "job_timestamp": lambda self: getattr(self.p, "job_timestamp", shared.state.job_timestamp),
@@ -509,7 +510,9 @@ class FilenameGenerator:
             time_zone = None
 
         time_zone_time = time_datetime.astimezone(time_zone)
+
         try:
+            time_format = re.sub(r"%%|%s", lambda m: m[0] if m[0] == "%%" else str(int(time_zone_time.timestamp())), time_format)
             formatted_time = time_zone_time.strftime(time_format)
         except (ValueError, TypeError):
             formatted_time = time_zone_time.strftime(self.default_time_format)

@@ -1,4 +1,3 @@
-import math
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -10,6 +9,7 @@ from huggingface_guess import model_list
 from backend import memory_management
 from backend.args import dynamic_args
 from backend.diffusion_engine.base import ForgeDiffusionEngine, ForgeObjects
+from backend.misc.image_resize import resize_reference
 from backend.patcher.clip import CLIP
 from backend.patcher.unet import UnetPatcher
 from backend.patcher.vae import VAE
@@ -47,6 +47,10 @@ class MOSSImage(ForgeDiffusionEngine):
 
         self.use_shift = True
 
+    @property
+    def has_vision(self) -> bool:
+        return self.text_processing_engine_qwen.text_encoder.transformer.visual is not None
+
     @torch.inference_mode()
     def get_learned_conditioning(self, prompt: "SdConditioning"):
         memory_management.load_model_gpu(self.forge_objects.clip.patcher)
@@ -57,7 +61,7 @@ class MOSSImage(ForgeDiffusionEngine):
                 _references.insert(0, self.ini_latent)
                 self.ini_latent = None
 
-            if (mode := opts.moss_do_reference) in REFERENCE_METHODS and bool(_references):
+            if self.has_vision and (mode := opts.moss_do_reference) in REFERENCE_METHODS and bool(_references):
                 return self.get_learned_conditioning_with_image(prompt, _references, *REFERENCE_METHODS[mode])
             else:
                 dynamic_args.ref_latents.clear()
@@ -82,19 +86,11 @@ class MOSSImage(ForgeDiffusionEngine):
 
     @torch.inference_mode()
     def encode_vision(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        samples = image.movedim(-1, 1)  # b, c, h, w
+        samples = image.movedim(-1, 1)
 
-        total = int(384 * 384)
-        scale_by = math.sqrt(total / (samples.shape[3] * samples.shape[2]))
-        width = round(samples.shape[3] * scale_by)
-        height = round(samples.shape[2] * scale_by)
+        _vision = resize_reference(samples, 1, 384).movedim(1, -1)[:, :, :, :3]
 
-        s = torch.nn.functional.interpolate(samples, size=(height, width), mode="area")
-        _vision = s.movedim(1, -1)[:, :, :, :3]
-
-        width = round(samples.shape[3] / 16.0) * 16
-        height = round(samples.shape[2] / 16.0) * 16
-        s = torch.nn.functional.interpolate(samples, size=(height, width), mode="area")
+        s = resize_reference(samples)
         sample = self.forge_objects.vae.encode(s.movedim(1, -1)[:, :, :, :3])
         _latent = self.forge_objects.vae.first_stage_model.process_in(sample)
 
@@ -111,11 +107,8 @@ class MOSSImage(ForgeDiffusionEngine):
 
     @torch.inference_mode()
     def encode_first_stage(self, x: torch.Tensor):
-        if opts.moss_do_reference in REFERENCE_METHODS:
-            start_image = x[0].movedim(0, -1).mul(0.5).add(0.5).unsqueeze(0)
-            if dynamic_args.is_referencing:
-                self.ref_latents.append(start_image.cpu())
-            else:
-                self.ini_latent = start_image.cpu()
+        if self.has_vision and opts.moss_do_reference in REFERENCE_METHODS:
+            self.store_reference(x[:1].movedim(1, -1).mul(0.5).add(0.5).cpu())
 
-        return super().encode_first_stage(x)
+        if not dynamic_args.is_referencing:
+            return super().encode_first_stage(x)

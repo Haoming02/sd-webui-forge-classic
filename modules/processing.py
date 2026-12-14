@@ -427,6 +427,7 @@ class StableDiffusionProcessing:
             opts.sdxl_crop_left,
             opts.sdxl_crop_top,
             opts.emphasis,
+            opts.moss_do_reference if args.dynamic_args.moss and self.sd_model.has_vision else None,
             hash_tensor(self.init_latent) if isinstance(self, StableDiffusionProcessingImg2Img) else None,
         )
 
@@ -719,8 +720,6 @@ def create_infotext(p: "StableDiffusionProcessing", all_prompts, all_seeds, all_
 
     if p.sd_model.use_distilled_cfg_scale:
         generation_params["Distilled CFG Scale"] = p.distilled_cfg_scale
-    if p.sd_model.use_shift:
-        generation_params["Shift"] = p.distilled_cfg_scale
 
     generation_params.update(
         {
@@ -810,7 +809,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         _vae_override = p.override_settings.pop("sd_vae", None)
 
         # apply any options overrides
-        set_config(p.override_settings, is_api=True, run_callbacks=False, save_config=False)
+        set_config(p.override_settings, is_api=True, run_callbacks=False, save_config=False, disable_log=hasattr(p, "is_xyz_pass"))
 
         # load/reload model and manage prompt cache as needed
         if getattr(p, "txt2img_upscale", False):
@@ -837,7 +836,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     finally:
         # restore original options
         if p.override_settings_restore_afterwards:
-            set_config(stored_opts, save_config=False)
+            set_config(stored_opts, save_config=False, disable_log=hasattr(p, "is_xyz_pass"))
         if _vae_override is not None:
             sd_vae.restore_vae_weights()
             _overridden_modules = None
@@ -1333,7 +1332,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
     def sample(self, conditioning, unconditional_conditioning, seeds, subseeds, subseed_strength, prompts):
         self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
-        self.sd_model.set_shift(shift=self.distilled_cfg_scale, width=self.width, height=self.height)
+        if (_shift := self.sd_model.set_shift(shift=self.distilled_cfg_scale)) is not None:
+            self.extra_generation_params["Shift"] = round(_shift, 2)
 
         if self.firstpass_image is not None and self.enable_hr:
             # here we don't need to generate image, we just take self.firstpass_image and prepare it for hires fix
@@ -1422,12 +1422,11 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             return samples
 
         devices.torch_gc()
-        self.sd_model.set_shift(shift=self.hr_distilled_cfg, width=self.hr_upscale_to_x, height=self.hr_upscale_to_y)
+        if (_shift := self.sd_model.set_shift(shift=self.hr_distilled_cfg)) is not None:
+            self.extra_generation_params["Hires Shift"] = round(_shift, 2)
 
         if self.sd_model.use_distilled_cfg_scale:
             self.extra_generation_params["Hires Distilled CFG Scale"] = self.hr_distilled_cfg
-        if self.sd_model.use_shift:
-            self.extra_generation_params["Hires Shift"] = self.hr_distilled_cfg
 
         if self.hr_sampler_name is not None and self.hr_sampler_name != self.sampler_name:
             self.extra_generation_params["Hires sampler"] = self.hr_sampler_name
@@ -1888,7 +1887,8 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
     def sample(self, conditioning, unconditional_conditioning, seeds, subseeds, subseed_strength, prompts):
         x = self.rng.next()
-        self.sd_model.set_shift(shift=self.distilled_cfg_scale, width=self.width, height=self.height)
+        if (_shift := self.sd_model.set_shift(shift=self.distilled_cfg_scale)) is not None:
+            self.extra_generation_params["Shift"] = round(_shift, 2)
 
         if shared.sd_model.is_wan and args.dynamic_args.wan:  # enforce batch_size of 1
             x = x[0].unsqueeze(0)

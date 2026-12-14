@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 
 import gradio as gr
+import gradio.blocks as grb
 
 from modules import script_callbacks, scripts, sd_models, shared, shared_items, sysinfo, timer, ui_common
 from modules.call_queue import wrap_gradio_call_no_job
@@ -12,7 +13,7 @@ from modules.ui_components import FormRow
 from modules.ui_gradio_extensions import reload_javascript
 from modules_forge import main_entry
 
-CURRENT_ROW: gr.Row = None
+CURRENT_BLOCK: grb.BlockContext = None
 
 
 def get_value_for_setting(key):
@@ -49,15 +50,15 @@ def create_setting_component(key, is_quicksettings=False):
 
     if comp == gr.State:
         return gr.State(fun())
-    elif comp == FormRow:
-        global CURRENT_ROW
+    elif isinstance(comp, type) and issubclass(comp, (gr.Row, gr.Column, gr.Group)):
+        global CURRENT_BLOCK
 
-        if CURRENT_ROW is None:
-            CURRENT_ROW = FormRow()
-            CURRENT_ROW.__enter__()
+        if CURRENT_BLOCK is None:
+            CURRENT_BLOCK = comp()
+            CURRENT_BLOCK.__enter__()
         else:
-            CURRENT_ROW.__exit__()
-            CURRENT_ROW = None
+            CURRENT_BLOCK.__exit__()
+            CURRENT_BLOCK = None
 
         return gr.State(None)
 
@@ -278,7 +279,8 @@ class UiSettings:
             )
 
             def calculate_all_checkpoint_hash_fn(max_thread):
-                checkpoints_list = sd_models.checkpoints_list.values()
+                with sd_models.checkpoints_lock:
+                    checkpoints_list = list(sd_models.checkpoints_list.values())
                 with ThreadPoolExecutor(max_workers=max_thread) as executor:
                     futures = [executor.submit(checkpoint.calculate_shorthash) for checkpoint in checkpoints_list]
                     completed = 0
@@ -295,13 +297,24 @@ class UiSettings:
         self.interface = settings_interface
 
     def add_quicksettings(self):
-        with gr.Accordion(label="Quicksettings", open=not opts.quicksettings_accordion_starts_closed) if opts.quicksettings_accordion else nullcontext():
-            with gr.Row(elem_id="quicksettings", variant="compact") as quicksettings_row:
-                main_entry.make_checkpoint_manager_ui()
-                for _i, k, _item in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
-                    component = create_setting_component(k, is_quicksettings=True)
-                    self.component_dict[k] = component
-        return quicksettings_row
+        match opts.quicksettings_accordion:
+            case "Closed":
+                container = gr.Accordion(label="Quicksettings", open=False)
+            case "Opened":
+                container = gr.Accordion(label="Quicksettings", open=True)
+            case _:
+                container = nullcontext()
+
+        with container:
+            with gr.Column(elem_id="quicksettings") as quicksettings:
+                with gr.Row(elem_classes="quicksettings_row", variant="compact"):
+                    main_entry.make_checkpoint_manager_ui()
+                with gr.Row(elem_classes="quicksettings_row", variant="compact"):
+                    for _, k, _ in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
+                        component = create_setting_component(k, is_quicksettings=True)
+                        self.component_dict[k] = component
+
+        return quicksettings
 
     def add_functionality(self, demo):
         self.submit.click(
@@ -328,6 +341,15 @@ class UiSettings:
                     show_progress=False,
                 )
 
+        preview_use_percent: gr.components.Checkbox = self.component_dict["use_live_previews_percent"]
+        preview_use_percent.change(
+            fn=lambda use_percent: [gr.update(visible=not use_percent), gr.update(visible=use_percent)],
+            inputs=[preview_use_percent],
+            outputs=[self.component_dict["show_progress_every_n_steps"], self.component_dict["show_progress_every_n_percent"]],
+            show_progress=False,
+            queue=False,
+        )
+
         text_set_checkpoint = gr.Textbox("", elem_id="change_checkpoint_text", visible=False)
         text_set_modules = gr.Textbox("", elem_id="change_modules_text", visible=False)
         button_set_checkpoint = gr.Button("Change Models", elem_id="change_checkpoint", visible=False)
@@ -338,7 +360,8 @@ class UiSettings:
             if shared.opts.sd_modules_dropdown_use_short:
                 modules = [main_entry.module_map[m] for m in modules]
 
-            return [gr.update(value=model.name), gr.update(value=modules) if modules else gr.skip()]
+            checkpoint_value = model.short_title if shared.opts.sd_checkpoint_dropdown_use_short else model.name
+            return [gr.update(value=checkpoint_value), gr.update(value=modules) if modules else gr.skip()]
 
         button_set_checkpoint.click(
             fn=_change_model,

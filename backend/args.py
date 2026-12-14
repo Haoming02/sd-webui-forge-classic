@@ -3,26 +3,6 @@
 import argparse
 import enum
 
-
-class EnumAction(argparse.Action):
-    """Argparse `action` for handling Enum"""
-
-    def __init__(self, **kwargs):
-        enum_type = kwargs.pop("type", None)
-        assert issubclass(enum_type, enum.Enum)
-
-        choices = tuple(e.value for e in enum_type)
-        kwargs.setdefault("choices", choices)
-        kwargs.setdefault("metavar", f"[{','.join(choices)}]")
-
-        super(EnumAction, self).__init__(**kwargs)
-        self._enum = enum_type
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        value = self._enum(values)
-        setattr(namespace, self.dest, value)
-
-
 parser = argparse.ArgumentParser(add_help=False)
 
 parser.add_argument("--loglevel", type=str, default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], help="Set the logging level")
@@ -76,7 +56,6 @@ parser.add_argument("--disable-sage", action="store_true", help="disable sageatt
 parser.add_argument("--disable-flash", action="store_true", help="disable flash_attn")
 parser.add_argument("--disable-xformers", action="store_true", help="disable xformers")
 
-parser.add_argument("--directml", type=int, nargs="?", metavar="DIRECTML_DEVICE", const=-1, help="Use torch-directml")
 parser.add_argument("--deterministic", action="store_true", help="Use slower deterministic algorithms when possible")
 
 vram_group = parser.add_mutually_exclusive_group()
@@ -97,13 +76,14 @@ parser.add_argument("--expandable-segments", action="store_true", help="improve 
 
 parser.add_argument("--fast-fp8", action="store_true", help="torch._scaled_mm")
 parser.add_argument("--fast-fp16", action="store_true", help="torch.backends.cuda.matmul.allow_fp16_accumulation")
+parser.add_argument("--fast-fp16-excl-bf16", action="store_true", help="allow_fp16_accumulation (prevent RAM spike by not casting bf16 models)")
 parser.add_argument("--autotune", action="store_true", help="torch.backends.cudnn.benchmark")
 
 parser.add_argument("--mmap-torch-files", action="store_true", help="Use mmap when loading ckpt/pt files")
 parser.add_argument("--disable-mmap", action="store_true", help="Don't use mmap when loading safetensors")
 
 parser.add_argument("--tiled-conv2d", type=int, default=0, metavar="TILE_SIZE", choices=[0, 64, 128, 256, 512], help="reduce VAE memory usage ; increase processing time")
-parser.add_argument("--enable-triton-backend", action="store_true", help="Enable the use of Triton backend in comfy-kitchen")
+parser.add_argument("--enable-triton-backend", action="store_true", help="Enable the use of Triton backend in comfy-kitchen and supported GGUF K-quant layers")
 
 
 class SageAttentionFuncs(enum.Enum):
@@ -116,7 +96,7 @@ class SageAttentionFuncs(enum.Enum):
 
 
 sage = parser.add_argument_group(description="SageAttention")
-sage.add_argument("--sage-function", type=SageAttentionFuncs, default=SageAttentionFuncs.auto, action=EnumAction)
+sage.add_argument("--sage-function", type=SageAttentionFuncs, default=SageAttentionFuncs.auto)
 
 
 args, _ = parser.parse_known_args()

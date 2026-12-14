@@ -3,11 +3,24 @@ import os
 import gradio as gr
 
 from backend.text_processing import emphasis as sd_emphasis
-from modules import localization, shared, shared_gradio_themes, shared_items, ui_components, util
-from modules.options import OptionDiv, OptionHTML, OptionInfo, OptionRow, categories, options_section
+from modules import (
+    localization,
+    shared,
+    shared_gradio_themes,
+    shared_items,
+    ui_components,
+    util,
+)
+from modules.options import (
+    OptionDiv,
+    OptionHTML,
+    OptionInfo,
+    OptionRow,
+    categories,
+    options_section,
+)
 from modules.paths_internal import data_path, default_output_dir
 from modules.shared_cmd_options import cmd_opts
-from modules_forge import presets as forge_presets
 from modules_forge import shared_options as forge_shared_options
 
 options_templates = {}
@@ -31,7 +44,6 @@ restricted_opts = {
 categories.register_category("saving", "Saving")
 categories.register_category("sd", "Stable Diffusion")
 categories.register_category("ui", "User Interface")
-categories.register_category("presets", "Presets")
 categories.register_category("system", "System")
 categories.register_category("postprocessing", "Postprocessing")
 categories.register_category("svdq", "Nunchaku")
@@ -259,7 +271,7 @@ options_templates.update(
                 {"lines": 3, "max_lines": 6, "placeholder": "<Prompt Start>"},
             ),
             "divmisc": OptionDiv(),
-            "qwen_vae_resize": OptionInfo(False, "[Qwen-Image-Edit] Resize input image to 1 megapixel for ref_latent"),
+            "reference_max_side": OptionInfo(1024, "Maximum Side Length for Reference Images", gr.Slider, {"minimum": 0, "maximum": 2048, "step": 256}).info("applies to reference images from img2img and ImageStitch").info("set to 0 for no limit"),
             "klein_do_reference": OptionInfo(True, "[Klein] Enable Reference").info("enable Edit ; disable img2img").info("pin to <b>Quicksettings</b> is recommended if changed often"),
             "qwen21_do_reference": OptionInfo(True, "[Qwen 2.1] Enable Reference").info("enable Edit ; disable img2img").info("pin to <b>Quicksettings</b> is recommended if changed often"),
             "anima_do_reference": OptionInfo(False, "[Anima] Enable Reference").info("enable Edit ; disable img2img").info("pin to <b>Quicksettings</b> is recommended if changed often").info("requires specfic Edit LoRA"),
@@ -399,7 +411,6 @@ options_templates.update(
             "keyedit_delimiters": OptionInfo(r".,\/!?%^*;:{}=`~() ", "RegEx Delimiters when editing the prompt with Ctrl + Up/Down"),
             "keyedit_delimiters_whitespace": OptionInfo(["Tab", "Carriage Return", "Line Feed"], "Whitespace Delimiters when editing the prompt with Ctrl + Up/Down", gr.CheckboxGroup, {"choices": ("Tab", "Carriage Return", "Line Feed")}),
             "keyedit_move": OptionInfo(True, "Alt + Left/Right moves prompt chunks"),
-            "prompt_debounce": OptionInfo(0, "Delay before a prompt edit is sent to Gradio", gr.Slider, {"minimum": 0, "maximum": 500, "step": 50}).info("in ms ; reduce lag when typing prompts, may also affect Extensions that react to the prompt inputs").needs_reload_ui(),
             "disable_token_counters": OptionInfo(False, "Disable Token Counter"),
             "include_styles_into_token_counters": OptionInfo(True, "Include enabled Styles in Token Count"),
         },
@@ -430,19 +441,18 @@ options_templates.update(
         {
             "show_rescale_cfg": OptionInfo(False, "Display the Rescale CFG Slider").info("feature for v-pred checkpoints").needs_reload_ui(),
             "show_mahiro": OptionInfo(False, "Display the MaHiRo Toggle").info('see <a href="https://huggingface.co/spaces/yoinked/blue-arxiv">blue-arxiv</a> - <b>id:</b> <ins>2024-1208.1</ins>').needs_reload_ui(),
-            "paste_safe_guard": OptionInfo(False, 'Disable the "Read generation parameters" button (↙️) when negative prompt is not empty'),
+            "paste_safe_guard": OptionInfo(False, 'Block "Read generation parameters" (↙️) when the negative prompt is not empty'),
             "ctrl_enter_interrupt": OptionInfo(False, "Revert [Ctrl + Enter] to only interrupt the generation").info('the current "intended" behavior is to interrupt the current generation then immediately start a new one'),
-            "quicksettings_accordion": OptionInfo(False, "Place the Quicksettings under an Accordion").needs_reload_ui(),
-            "quicksettings_accordion_starts_closed": OptionInfo(False, "Close the Accordion on startup").info("for the above option").needs_reload_ui(),
+            "quicksettings_accordion": OptionInfo("Off", "Place the Quicksettings under an Accordion", gr.Radio, {"choices": ("Off", "Closed", "Opened")}).needs_reload_ui(),
             "remove_image_on_hover": OptionInfo(True, "For image inputs in Extras and PNG Info, remove the current image when dragging another image over it").info("allow you to drag-and-drop images onto the input similar to AUTOMATIC1111 behavior").needs_reload_ui(),
             "forbidden_knowledge": OptionInfo(False, "Forbidden Knowledge").info('replace "<b>DPM++ 2s a RF</b>" with "<b>Flux Realistic</b>"').needs_restart(),
             "xyz_use_cost": OptionInfo(True, "Enable the cost system for X/Y/Z Plot").info("swap expensive axis (e.g. Checkpoint) the least number of times ; may generate images out of the order specified in the UI").needs_restart(),
             "div_prompt": OptionDiv(),
-            "prompt_box_style": OptionInfo("Default", "Prompt Layout", gr.Radio, {"choices": ("Default", "Compact", "Scrollable", "Accordion")}).html(f"""
+            "prompt_box_style": OptionInfo("Default", "Prompt Layout", gr.Radio, {"choices": ("Default", "Compact", "Scrollable", "Accordion")}).html("""
 <ul style='margin-left: 1.5em'>
 <li><b>Default:</b> the original Automatic1111 layout</li>
 <li><b>Compact:</b> put Prompts inside the Generate tab, leaving more space for the Gallery</li>
-<li><b>Scrollable:</b> put Prompts inside fixed-height containers with a scrollbar</li>
+<li><b>Scrollable:</b> give Prompts a vertical scrollbar and a handle to resize them</li>
 <li><b>Accordion:</b> put Prompts inside an accordion that can be collapsed</li>
 </ul>
                 """).needs_reload_ui(),
@@ -525,7 +535,9 @@ options_templates.update(
                 """),
             "live_preview_fast_interrupt": OptionInfo(False, "Return image with the selected preview method on interruption").info("speed up interruption"),
             "js_live_preview_in_modal_lightbox": OptionInfo(False, "Show the live previews in full page image viewer"),
-            "show_progress_every_n_steps": OptionInfo(1, "Generate live preview every N step", gr.Slider, {"minimum": -1, "maximum": 32, "step": 1}).info("-1 = only after completion of a batch"),
+            "use_live_previews_percent": OptionInfo(False, "Use a percentage-based live preview interval"),
+            "show_progress_every_n_steps": OptionInfo(1, "Generate live preview every N steps", gr.Slider, lambda: {"minimum": -1, "maximum": 32, "step": 1, "visible": not shared.opts.use_live_previews_percent}).info("-1 = only after completion of a batch"),
+            "show_progress_every_n_percent": OptionInfo(0.1, "Generate live preview every N percent", gr.Slider, lambda: {"minimum": 0.0, "maximum": 1.0, "step": 0.05, "visible": shared.opts.use_live_previews_percent}).info("1.0 = only after completion of a batch"),
             "live_preview_refresh_period": OptionInfo(500, "Progress Bar and Preview update interval").info("in ms"),
             "prevent_screen_sleep_during_generation": OptionInfo(True, "Force the screen to stay awake during generation"),
         },
@@ -611,4 +623,3 @@ options_templates.update(
 )
 
 forge_shared_options.register(options_templates, options_section, OptionInfo)
-forge_presets.register(options_templates)

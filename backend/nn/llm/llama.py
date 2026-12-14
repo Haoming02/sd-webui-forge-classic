@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from backend.memory_management import pytorch_attention_enabled
+from backend.memory_management import pytorch_attention_enabled, text_encoder_device
 
 if pytorch_attention_enabled():
     from backend.attention import attention_pytorch as attention_function
@@ -148,29 +148,6 @@ class Gemma2_2B_Config:
     q_norm = None
     k_norm = None
     sliding_attention = None
-    rope_scale = None
-    final_norm: bool = True
-
-
-@dataclass
-class Ministral3_3BConfig:
-    vocab_size: int = 131072
-    hidden_size: int = 3072
-    intermediate_size: int = 9216
-    num_hidden_layers: int = 26
-    num_attention_heads: int = 32
-    num_key_value_heads: int = 8
-    max_position_embeddings: int = 262144
-    rms_norm_eps: float = 1e-5
-    rope_theta: float = 1000000.0
-    transformer_type: str = "llama"
-    head_dim = 128
-    rms_norm_add = False
-    mlp_activation = "silu"
-    qkv_bias = False
-    rope_dims = None
-    q_norm = None
-    k_norm = None
     rope_scale = None
     final_norm: bool = True
 
@@ -668,21 +645,6 @@ class Gemma2_2B(BaseLlama, nn.Module):
         self.model = Llama2_(config)
 
 
-class Ministral3_3B(BaseLlama, nn.Module):
-    def __init__(self, config_dict):
-        super().__init__()
-        config = Ministral3_3BConfig()
-
-        _config_dict = asdict(config)
-        for key, value in _config_dict.items():
-            if key in config_dict:
-                assert value == config_dict[key]
-
-        self.num_layers = config.num_hidden_layers
-
-        self.model = Llama2_(config)
-
-
 from backend.nn.llm.qwen35 import (
     QWEN3VL_VISION,
     QWEN3VL_VISION_COMMON,
@@ -710,8 +672,8 @@ class Qwen3VL(BaseLlama, nn.Module):
     def preprocess_embed(self, embed, device):
         if embed["type"] == "image":
             image, grid = qwen_vl.process_qwen2vl_images(embed["data"], patch_size=16, image_mean=[0.5, 0.5, 0.5], image_std=[0.5, 0.5, 0.5])
-            merged, deepstack = self.visual(image.to(device, dtype=torch.float32), grid)
-            return merged, {"grid": grid, "deepstack": deepstack}
+            merged, deepstack = self.visual(image.to(text_encoder_device(), dtype=torch.float32), grid)
+            return merged.to(device), {"grid": grid, "deepstack": [features.to(device) for features in deepstack]}
         return None, None
 
     def build_image_inputs(self, embeds, embeds_info):

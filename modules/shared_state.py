@@ -23,7 +23,6 @@ class State:
     job_count = 0
     processing_has_refined_job_count = False
     job_timestamp = "0"
-    preview_step: int = 0
     sampling_step: int = 0
     sampling_steps: int = 0
     current_latent = None
@@ -95,12 +94,11 @@ class State:
         log.info("Received stop generating request")
 
     def nextjob(self):
-        if shared.opts.live_previews_enable and shared.opts.show_progress_every_n_steps == -1:
+        if shared.opts.live_previews_enable and self._live_preview_interval(shared.opts.use_live_previews_percent) < 0:
             self.do_set_current_image()
 
         self.job_no += 1
         self.sampling_step = 0
-        self.preview_step = 0
         self.current_image_sampling_step = 0
 
     def dict(self):
@@ -120,7 +118,6 @@ class State:
 
     def begin(self, job: str = "(unknown)"):
         self.sampling_step = 0
-        self.preview_step = 0
         self.time_start = time.time()
         self.job_count = -1
         self.processing_has_refined_job_count = False
@@ -146,13 +143,21 @@ class State:
 
         devices.torch_gc()
 
+    def _live_preview_interval(self, use_percent: bool) -> int:
+        if use_percent:
+            percent: float = shared.opts.show_progress_every_n_percent
+            return -1 if percent > 0.95 else max(round(self.sampling_steps * percent), 1)
+        else:
+            return shared.opts.show_progress_every_n_steps
+
     @torch.inference_mode()
     def set_current_image(self):
-        if not shared.opts.live_previews_enable or shared.opts.show_progress_every_n_steps == -1:
+        interval: int = self._live_preview_interval(shared.opts.use_live_previews_percent)
+        if not shared.opts.live_previews_enable or interval < 0:
             return
-        if self.preview_step >= self.sampling_steps:
+        if self.sampling_step >= self.sampling_steps:
             return
-        if self.preview_step - self.current_image_sampling_step >= shared.opts.show_progress_every_n_steps:
+        if self.sampling_step - self.current_image_sampling_step >= interval:
             self.do_set_current_image()
 
     @torch.inference_mode()
