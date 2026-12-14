@@ -360,7 +360,8 @@ class UiSettings:
             if shared.opts.sd_modules_dropdown_use_short:
                 modules = [main_entry.module_map[m] for m in modules]
 
-            return [gr.update(value=model.name), gr.update(value=modules) if modules else gr.skip()]
+            checkpoint_value = model.short_title if shared.opts.sd_checkpoint_dropdown_use_short else model.name
+            return [gr.update(value=checkpoint_value), gr.update(value=modules) if modules else gr.skip()]
 
         button_set_checkpoint.click(
             fn=_change_model,
