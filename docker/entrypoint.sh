@@ -14,7 +14,8 @@ if [[ -n "$RAW_ARGS" ]]; then
 fi
 
 # Symlink settings files into the config bind-mount so they persist across container recreations
-for f in config.json ui-config.json styles.csv user.css; do
+mkdir -p /home/forge/sd-webui/config/presets
+for f in config.json ui-config.json styles.csv user.css presets/overrides.json presets/user.json; do
     ln -sf /home/forge/sd-webui/config/$f /home/forge/sd-webui/$f
 done
 
