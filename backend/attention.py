@@ -461,7 +461,8 @@ def slice_attention_vae(q, k, v):
     steps = 1
 
     if mem_required > mem_free_total:
-        steps = 2 ** (math.ceil(math.log2(mem_required / mem_free_total)))
+        ratio = max(1.0, mem_required / max(1e-6, mem_free_total))
+        steps = 2 ** math.ceil(math.log2(ratio))
 
     if memory_management.is_device_mps(q.device):
         if (elements := q.shape[0] * q.shape[1] * k.shape[2]) > (max_elements := 2**31 - 1):
