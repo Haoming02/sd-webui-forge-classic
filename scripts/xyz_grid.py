@@ -16,7 +16,9 @@ from PIL import Image
 
 from backend.logging import setup_logger
 from modules import (
+    devices,
     errors,
+    extra_networks,
     images,
     processing,
     scripts,
@@ -850,6 +852,28 @@ class Script(scripts.Script):
                 res = process_images(pc)
             except Exception as e:
                 errors.display(e, "generating image for xyz plot")
+                res = None
+
+            if res is None:
+                # Leave the exception handler first so its traceback no longer holds tensors.
+                try:
+                    if not pc.disable_extra_networks and pc.extra_network_data:
+                        extra_networks.deactivate(pc, pc.extra_network_data)
+                except Exception as e:
+                    errors.display(e, "deactivating extra networks after failed xyz cell")
+
+                try:
+                    pc.close()
+                    pc.clear_prompt_cache()
+                    pc.rng = None
+                    pc.latents_after_sampling.clear()
+                except Exception as e:
+                    errors.display(e, "closing failed xyz cell")
+
+                try:
+                    devices.torch_gc()
+                except Exception as e:
+                    errors.display(e, "releasing memory after failed xyz cell")
 
                 res = Processed(p, [], p.seed, "")
 
