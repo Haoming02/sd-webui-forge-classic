@@ -474,6 +474,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
 
             model.config = unet_config
             model.storage_dtype = storage_dtype
+            model.has_quantized_weights = quant_config is not None
             model.computation_dtype = computation_dtype
             model.load_device = load_device
             model.initial_device = initial_device

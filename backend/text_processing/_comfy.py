@@ -178,7 +178,8 @@ class SDClipModel(torch.nn.Module, ClipTokenWeightEncoder):
                     emb = emb.get("data", None)
                 else:
                     if hasattr(self.transformer, "preprocess_embed"):
-                        emb, extra = self.transformer.preprocess_embed(emb, device=device)
+                        with torch.cuda.device_of(tokens_embed):
+                            emb, extra = self.transformer.preprocess_embed(emb, device=device)
                     else:
                         emb = None
 

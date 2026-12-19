@@ -885,6 +885,36 @@ def text_encoder_device() -> torch.device:
         return cpu
 
 
+def place_text_encoder(patcher: "ModelPatcher") -> None:
+    """Select a secondary CUDA device once, before the first encoder load."""
+    if args.text_enc_device is not None or args.cpu_text_enc or args.gpu_only:
+        return
+    primary = get_torch_device()
+    if primary.type != "cuda" or patcher.load_device != primary or torch.cuda.device_count() < 2:
+        return
+
+    # Allow partial offload in normal VRAM mode if at least half the weights fit.
+    size = patcher.model_size()
+    required = minimum_inference_memory() + (size // 2 if vram_state == VRAMState.NORMAL_VRAM else size)
+    best = None
+    best_free = 0
+    for index in range(torch.cuda.device_count()):
+        device = torch.device("cuda", index)
+        if device == primary:
+            continue
+        try:
+            free = get_free_memory(device)
+        except RuntimeError as e:
+            logger.warning("Cannot query %s for text encoder placement: %s", device, e)
+            continue
+        if free >= required and free > best_free:
+            best, best_free = device, free
+
+    if best is not None:
+        patcher.load_device = best
+        logger.info("Using %s (%s) for the text encoder", best, torch.cuda.get_device_name(best))
+
+
 def text_encoder_initial_device(load_device: torch.device, offload_device: torch.device, model_size: int = 0) -> torch.device:
     if load_device == offload_device or model_size <= 1024 * 1024 * 1024:
         return offload_device

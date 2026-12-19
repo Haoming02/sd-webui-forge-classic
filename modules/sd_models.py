@@ -335,6 +335,9 @@ def apply_token_merging(sd_model, token_merging_ratio):
 @torch.inference_mode()
 def forge_model_reload():
     current_hash = str(model_data.forge_loading_parameters)
+    optimize_text_encoder = opts.forge_optimize_text_encoder_device
+    if optimize_text_encoder:
+        current_hash += "|secondary_text_encoder"
     _moss_vision: bool = opts.moss_do_reference != "Disable"
 
     if model_data.forge_hash == current_hash and (not hasattr(model_data.sd_model, "has_vision") or model_data.sd_model.has_vision == _moss_vision):
@@ -386,6 +389,11 @@ def forge_model_reload():
     if dynamic_args.moss and not _moss_vision:
         del sd_model.text_processing_engine_qwen.text_encoder.transformer.visual
         sd_model.text_processing_engine_qwen.text_encoder.transformer.visual = None
+
+    if optimize_text_encoder and (dynamic_args.krea2 or dynamic_args.moss):
+        diffusion = sd_model.forge_objects.unet.model.diffusion_model
+        if dynamic_args.krea2 or (diffusion.storage_dtype == torch.bfloat16 and not diffusion.has_quantized_weights):
+            memory_management.place_text_encoder(sd_model.forge_objects.clip.patcher)
 
     sd_model.extra_generation_params = {}
     sd_model.comments = []
