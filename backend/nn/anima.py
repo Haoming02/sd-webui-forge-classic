@@ -7,6 +7,7 @@
 
 import math
 from typing import Callable, Final, Optional
+from weakref import WeakKeyDictionary
 
 import torch
 from einops import rearrange, repeat
@@ -22,7 +23,8 @@ from backend.operations import (
     scaled_dot_product_attention,
     weights_manual_cast,
 )
-from backend.quant_ops import ck
+from backend.operations_mixed_precision import linear_input_act
+from backend.quant_ops import QuantizedTensor, TensorWiseINT8Layout, ck
 from backend.utils import pad_to_patch_size
 
 BLOCK_MAPPINGS: Final[dict[tuple[int, int], list[int]]] = {
@@ -40,6 +42,45 @@ if args.ck_anima:
 
     def _fn(x: torch.Tensor, _norm: nn.LayerNorm, y: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
         return ck.adaln(x, y.to(x.dtype), z.to(x.dtype), _norm.eps)
+
+
+_METHODS: Final = ("forward", "compute_attention", "torch_attention_op")
+# class -> its original methods; this file's classes are recorded at import, the rest (torch, Forge's dynamic Linear) when an Anima is built
+_ORIGINAL: WeakKeyDictionary[type, dict[str, Callable]] = WeakKeyDictionary()
+
+
+def _record(cls: type):
+    _ORIGINAL.setdefault(cls, {name: getattr(cls, name) for name in _METHODS if hasattr(cls, name)})
+
+
+def _intact(module: nn.Module, *names: str) -> bool:
+    """False when an extension replaced one of these methods, on the instance (SnapRef, ControlLLLite) or on the class (Forge Couple), or registered a forward hook"""
+    if module._forward_hooks or module._forward_pre_hooks:
+        return False
+    original = _ORIGINAL.get(type(module), {})
+    return all(name not in vars(module) and getattr(type(module), name, None) is original.get(name) for name in names)
+
+
+def _hooked(linear: nn.Linear) -> bool:
+    """True when something (LoRA on-the-fly, ControlLLLite, ...) must see the call, so ck cannot be called directly"""
+    return not _intact(linear, "forward") or bool(getattr(linear, "weight_function", None)) or bool(getattr(linear, "bias_function", None)) or getattr(linear, "_full_precision_mm", False) or getattr(linear, "forge_force_cast_weights", False)
+
+
+def _plain_int8(linear: nn.Linear, device: torch.device) -> Optional[tuple[torch.Tensor, torch.Tensor, bool, int]]:
+    w = linear.weight
+    if _hooked(linear) or linear.bias is not None or not isinstance(w, QuantizedTensor) or w._layout_cls != "TensorWiseINT8Layout" or getattr(w._params, "transposed", False):
+        return None
+    qdata, scale = TensorWiseINT8Layout.get_plain_tensors(w)
+    if qdata.device != device or scale.device != device or scale.numel() != qdata.shape[0]:
+        return None
+    return qdata, scale, getattr(w._params, "convrot", False), getattr(w._params, "convrot_groupsize", 256)
+
+
+def _linear_residual(linear: nn.Linear, x: torch.Tensor, residual: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    """residual + scale * linear(x), fused into the int8 GEMM epilogue by ck where supported"""
+    if _hooked(linear):
+        return torch.addcmul(residual, linear(x).to(residual.dtype), scale)
+    return linear_input_act(linear, x, None, residual=residual, residual_scale=scale)
 
 
 # region DiT
@@ -116,6 +157,10 @@ class GPT2FeedForward(nn.Module):
         x = self.layer2(x)
         return x
 
+    def forward_residual(self, x: torch.Tensor, residual: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        """residual + scale * forward(x)"""
+        return _linear_residual(self.layer2, self.activation(self.layer1(x)), residual, scale)
+
 
 class SelfCrossAttention(nn.Module):
     def __init__(self, query_dim: int, context_dim: Optional[int] = None, n_heads: int = 8, head_dim: int = 64, dropout: float = 0.0):
@@ -140,14 +185,25 @@ class SelfCrossAttention(nn.Module):
         self.output_proj = nn.Linear(inner_dim, query_dim, bias=False)
         self.output_dropout = nn.Dropout(dropout) if dropout > 1e-4 else nn.Identity()
 
+    def _merged_qkv(self, x: torch.Tensor) -> Optional[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        """q, k, v from one int8 GEMM: the activation is quantized once instead of three times"""
+        parts = [_plain_int8(p, x.device) for p in (self.q_proj, self.k_proj, self.v_proj)]
+        if None in parts or len({(p[2], p[3]) for p in parts}) != 1:
+            return None
+        # concatenated per call, not cached: a cached copy would sit outside the memory management and survive offloading
+        qdata, scale = torch.cat([p[0] for p in parts]), torch.cat([p[1] for p in parts])
+        return ck.int8_linear(x, qdata, scale, None, x.dtype, convrot=parts[0][2], convrot_groupsize=parts[0][3]).chunk(3, dim=-1)
+
+    def _heads(self, t: torch.Tensor) -> torch.Tensor:
+        return rearrange(t, "b ... (h d) -> b ... h d", h=self.n_heads, d=self.head_dim)
+
     def compute_qkv(self, x: torch.Tensor, context: Optional[torch.Tensor] = None, rope_emb: Optional[torch.Tensor] = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        q = self.q_proj(x)
-        k = self.k_proj(x if context is None else context)
-        v = self.v_proj(x if context is None else context)
-        q, k, v = map(
-            lambda t: rearrange(t, "b ... (h d) -> b ... h d", h=self.n_heads, d=self.head_dim),
-            (q, k, v),
-        )
+        if context is None and (qkv := self._merged_qkv(x)) is not None:
+            q, k, v = map(self._heads, qkv)
+        else:
+            q = self._heads(self.q_proj(x))
+            k = self._heads(self.k_proj(x if context is None else context))
+            v = self._heads(self.v_proj(x if context is None else context))
 
         if self.is_SelfAttn and rope_emb is not None:
             q_scale, _, q_offload_stream = weights_manual_cast(self.q_norm, q)
@@ -171,13 +227,22 @@ class SelfCrossAttention(nn.Module):
         v_B_H_S_D = rearrange(v_B_S_H_D, "b ... h v -> b h ... v").view(in_k_shape[0], in_k_shape[-2], -1, in_k_shape[-1])
         return attention_function(q_B_H_S_D, k_B_H_S_D, v_B_H_S_D, in_q_shape[-2], skip_reshape=True, transformer_options=transformer_options)
 
-    def compute_attention(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, transformer_options: Optional[dict] = {}) -> torch.Tensor:
-        result = self.torch_attention_op(q, k, v, transformer_options=transformer_options)
+    def compute_attention(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, transformer_options: Optional[dict] = {}, residual: Optional[torch.Tensor] = None, residual_scale: Optional[torch.Tensor] = None) -> torch.Tensor:
+        if "optimized_attention_override" in transformer_options or not _intact(self, "torch_attention_op"):
+            result = self.torch_attention_op(q, k, v, transformer_options=transformer_options)  # overrides expect the [B, H, S, D] layout
+        else:
+            # [B, S, H*D] in and out: no transpose back to [B, S, H, D] after attention
+            h, d = q.shape[-2:]
+            result = attention_function(q.reshape(q.shape[0], -1, h * d), k.reshape(k.shape[0], -1, h * d), v.reshape(v.shape[0], -1, h * d), h, transformer_options=transformer_options)
+        if residual is not None:
+            return _linear_residual(self.output_proj, result, residual, residual_scale)
         return self.output_dropout(self.output_proj(result))
 
-    def forward(self, x: torch.Tensor, context: Optional[torch.Tensor] = None, rope_emb: Optional[torch.Tensor] = None, transformer_options: Optional[dict] = {}) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, context: Optional[torch.Tensor] = None, rope_emb: Optional[torch.Tensor] = None, transformer_options: Optional[dict] = {}, residual: Optional[torch.Tensor] = None, residual_scale: Optional[torch.Tensor] = None) -> torch.Tensor:
         q, k, v = self.compute_qkv(x, context, rope_emb=rope_emb)
-        return self.compute_attention(q, k, v, transformer_options=transformer_options)
+        if residual is None:  # a replaced compute_attention may not take the residual arguments
+            return self.compute_attention(q, k, v, transformer_options=transformer_options)
+        return self.compute_attention(q, k, v, transformer_options=transformer_options, residual=residual, residual_scale=residual_scale)
 
 
 class Timesteps(nn.Module):
@@ -305,6 +370,7 @@ class Block(nn.Module):
         adaln_lora_B_T_3D: Optional[torch.Tensor] = None,
         extra_per_block_pos_emb: Optional[torch.Tensor] = None,
         transformer_options: Optional[dict] = {},
+        same_t: bool = False,
     ) -> torch.Tensor:
         compute_dtype = emb_B_T_D.dtype
         if extra_per_block_pos_emb is not None:
@@ -327,6 +393,18 @@ class Block(nn.Module):
         gate_mlp_B_T_1_1_D = rearrange(gate_mlp_B_T_D, "b t d -> b t 1 1 d")
 
         B, T, H, W, D = x_B_T_H_W_D.shape
+
+        # ck's residual_scale is per-channel only, so the gate must be shared by the whole batch (same timestep, one frame);
+        # a replaced attention may not take the residual arguments, and a replaced or hooked module would be skipped or see the residual
+        if same_t and T == 1 and x_B_T_H_W_D.dtype == compute_dtype and all(_intact(a, *_METHODS) and _intact(a.output_dropout, "forward") for a in (self.self_attn, self.cross_attn)) and _intact(self.mlp, "forward"):
+            x_B_L_D = x_B_T_H_W_D.reshape(B, -1, D)
+            h = _fn(x_B_T_H_W_D, self.layer_norm_self_attn, scale_self_attn_B_T_1_1_D, shift_self_attn_B_T_1_1_D).reshape(B, -1, D)
+            x_B_L_D = self.self_attn(h, None, rope_emb=rope_emb_L_1_1_D, transformer_options=transformer_options, residual=x_B_L_D, residual_scale=gate_self_attn_B_T_D[0, 0])
+            h = _fn(x_B_L_D, self.layer_norm_cross_attn, scale_cross_attn_B_T_D[:, :1], shift_cross_attn_B_T_D[:, :1])
+            x_B_L_D = self.cross_attn(h, crossattn_emb, rope_emb=rope_emb_L_1_1_D, transformer_options=transformer_options, residual=x_B_L_D, residual_scale=gate_cross_attn_B_T_D[0, 0])
+            h = _fn(x_B_L_D, self.layer_norm_mlp, scale_mlp_B_T_D[:, :1], shift_mlp_B_T_D[:, :1])
+            x_B_L_D = self.mlp.forward_residual(h, x_B_L_D, gate_mlp_B_T_D[0, 0])
+            return x_B_L_D.reshape(B, T, H, W, D)
 
         normalized_x_B_T_H_W_D = _fn(
             x_B_T_H_W_D,
@@ -384,6 +462,10 @@ class Block(nn.Module):
         result_B_T_H_W_D = self.mlp(normalized_x_B_T_H_W_D.to(compute_dtype))
         x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_mlp_B_T_1_1_D, result_B_T_H_W_D)
         return x_B_T_H_W_D
+
+
+for _cls in (SelfCrossAttention, GPT2FeedForward, Timesteps, TimestepEmbedding):
+    _record(_cls)  # before any extension can replace their methods
 
 
 class Anima(nn.Module):
@@ -455,6 +537,18 @@ class Anima(nn.Module):
 
         self.t_embedding_norm = nn.RMSNorm(model_channels, eps=1e-6)
 
+        for m in self.modules():
+            _record(type(m))
+
+    def _int8(self) -> bool:
+        w = self.blocks[len(self.blocks) // 2].mlp.layer2.weight
+        return isinstance(w, QuantizedTensor) and w._layout_cls == "TensorWiseINT8Layout"
+
+    def _adaln_intact(self) -> bool:
+        modules = [self.t_embedder, self.t_embedding_norm]
+        modules += [m for b in self.blocks for m in (b.adaln_modulation_self_attn, b.adaln_modulation_cross_attn, b.adaln_modulation_mlp)]
+        return all(_intact(m, "forward") for root in modules for m in root.modules())
+
     def prepare_embedded_sequence(self, x_B_C_T_H_W: torch.Tensor, padding_mask: Optional[torch.Tensor] = None) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
         if padding_mask is None:
             padding_mask = torch.zeros(x_B_C_T_H_W.shape[0], 1, x_B_C_T_H_W.shape[3], x_B_C_T_H_W.shape[4], dtype=x_B_C_T_H_W.dtype, device=x_B_C_T_H_W.device)
@@ -501,6 +595,9 @@ class Anima(nn.Module):
             "extra_per_block_pos_emb": extra_pos_emb_None,
             "transformer_options": kwargs.get("transformer_options", {}),
         }
+
+        # the fused path shares one gate across the batch: only for int8, and not when an extension may change the gates per sample
+        block_kwargs["same_t"] = self._int8() and self._adaln_intact() and (timesteps_B_T.shape[0] == 1 or bool((timesteps_B_T == timesteps_B_T[:1]).all()))
 
         # To make fp16 compute_dtype work, we keep the residual stream in fp32 but run attention and MLP modules in fp16.
         if x_B_T_H_W_D.dtype is torch.float16:
