@@ -55,6 +55,10 @@ class OnComponent:
     component: gr.blocks.Block
 
 
+class XYZCellBatchIncompatible(Exception):
+    """A combined grid batch should be retried as separate cells."""
+
+
 class Script:
     name = None
     """script's internal name derived from title"""
@@ -166,6 +170,20 @@ class Script:
         """
 
         pass
+
+    process_xyz_batch = None
+    """Optional replacement for process(p, *args) on combined X/Y/Z cells.
+    Expand prompts using each cell's seed and return True to accept the batch.
+    Return False before producing side effects to retry as individual cells.
+    """
+
+    def preview_prompt_prefetch(self, p, *args):
+        """Optionally predict prompt changes on a copy of an upcoming X/Y/Z cell.
+
+        Update p.all_prompts and p.all_negative_prompts as process() would. Return
+        False when expansion cannot be predicted. Keep shared state and RNG intact.
+        """
+        return True
 
     def before_process_batch(self, p, *args, **kwargs):
         """
@@ -840,11 +858,25 @@ class ScriptRunner:
 
     def process(self, p):
         for script in self.ordered_scripts("process"):
+            xyz_batch = getattr(script, "process_xyz_batch", None) if getattr(p, "_xyz_cell_batch_size", 0) else None
             try:
                 script_args = p.script_args[script.args_from : script.args_to]
-                script.process(p, *script_args)
+                if xyz_batch is not None:
+                    if not xyz_batch(p, *script_args):
+                        raise XYZCellBatchIncompatible(f"{script.title()} could not combine these grid prompts")
+                else:
+                    script.process(p, *script_args)
             except Exception:
+                if getattr(p, "_xyz_cell_batch_size", 0):
+                    raise
                 errors.report(f"Error running process: {script.filename}", exc_info=True)
+
+    def preview_prompt_prefetch(self, p):
+        for script in self.ordered_scripts("process"):
+            script_args = p.script_args[script.args_from : script.args_to]
+            if script.preview_prompt_prefetch(p, *script_args) is False:
+                return False
+        return True
 
     def process_before_every_sampling(self, p, **kwargs):
         for script in self.ordered_scripts("process_before_every_sampling"):

@@ -798,7 +798,8 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     if p.scripts is not None:
         p.scripts.before_process(p)
 
-    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data}
+    # Existing config files can omit newly registered options. Restore their defaults too.
+    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings if k in opts.data or k in opts.data_labels}
 
     try:
         # if no checkpoint override or the override checkpoint can't be found, remove override entry and load opts checkpoint
@@ -906,8 +907,26 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     else:
         p.all_subseeds = [int(subseed) + x for x in range(len(p.all_prompts))]
 
+    xyz_batch_size = getattr(p, "_xyz_cell_batch_size", 0)
+    if xyz_batch_size and (
+        args.dynamic_args.wan
+        or args.dynamic_args.kontext
+        or args.dynamic_args.edit
+        or getattr(p.sd_model, "ref_latents", ())
+        or getattr(p.sd_model, "ini_latent", None) is not None
+        or (args.dynamic_args.krea2 and opts.krea2_do_reference)
+        or (args.dynamic_args.moss and opts.moss_do_reference != "Disable")
+    ):
+        raise scripts.XYZCellBatchIncompatible("Reference or video generation requires separate cells")
+
     if p.scripts is not None:
         p.scripts.process(p)
+
+    if xyz_batch_size and (
+        p.batch_size != xyz_batch_size or p.n_iter != 1 or p.enable_hr
+        or any(len(values) != xyz_batch_size for values in (p.all_prompts, p.all_negative_prompts, p.all_seeds, p.all_subseeds))
+    ):
+        raise scripts.XYZCellBatchIncompatible("A script changed the proposed grid batch size")
 
     infotexts = []
     output_images = []
@@ -953,6 +972,13 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
             if p.scripts is not None:
                 p.scripts.before_process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
+
+            if xyz_batch_size:
+                if any(len(values) != xyz_batch_size for values in (p.prompts, p.negative_prompts, p.seeds, p.subseeds)):
+                    raise scripts.XYZCellBatchIncompatible("A script changed the grid batch before sampling")
+                networks = [extra_networks.parse_prompt(prompt)[1] for prompt in p.prompts]
+                if any(net != networks[0] for net in networks[1:]):
+                    raise scripts.XYZCellBatchIncompatible("Grid cells have different extra networks")
 
             if len(p.prompts) == 0:
                 break
@@ -1014,7 +1040,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             devices.test_for_nans(x_samples_ddim)
             devices.torch_gc()
 
-            state.nextjob()
+            for _ in range(xyz_batch_size or 1):
+                state.nextjob()
 
             if p.scripts is not None:
                 p.scripts.postprocess_batch(p, x_samples_ddim, batch_number=n)
@@ -1025,6 +1052,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 batch_params = scripts.PostprocessBatchListArgs(list(x_samples_ddim))
                 p.scripts.postprocess_batch_list(p, batch_params, batch_number=n)
                 x_samples_ddim = batch_params.images
+
+            if xyz_batch_size:
+                if len(x_samples_ddim) != xyz_batch_size and not (state.interrupted or state.skipped or state.stopping_generation):
+                    raise scripts.XYZCellBatchIncompatible("A script changed the number of images in the grid batch")
+                p._xyz_outputs_started = True
 
             def infotext(index=0, use_main_prompt=False):
                 if opts.save_prompt_comments and hasattr(p, "_all_prompts_c") and hasattr(p, "_all_negative_prompts_c"):

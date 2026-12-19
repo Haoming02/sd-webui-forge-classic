@@ -6,7 +6,7 @@ import re
 from collections import namedtuple
 from copy import copy
 from io import StringIO
-from itertools import chain, permutations
+from itertools import chain, groupby, islice, permutations, product
 from math import sqrt
 from typing import TypeVar
 
@@ -354,6 +354,16 @@ axis_options = [
     AxisOption("RNG source", str, apply_override("randn_source"), choices=lambda: ["GPU", "CPU", "NV"]),
 ]
 
+# Only these built-in axes can be applied early without changing shared state.
+batch_axis_options = frozenset(
+    axis for axis in axis_options
+    if axis.label in {
+        "Nothing", "Seed", "Steps", "Size", "CFG Scale", "Distilled CFG Scale",
+        "Shift", "Rescale CFG", "Prompt S/R", "Prompt order", "Sampler",
+        "Schedule type", "Styles",
+    }
+)
+
 if shared.cmd_opts.adv_samplers:
     axis_options.extend(
         [
@@ -381,7 +391,7 @@ if shared.cmd_opts.adv_samplers:
 # region Main
 
 
-def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend, include_lone_images, include_sub_grids, first_axes_processed, second_axes_processed, margin_size):
+def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend, include_lone_images, include_sub_grids, first_axes_processed, second_axes_processed, margin_size, cell_batch_size=1, batch_cells=None):
     hor_texts = [[images.GridAnnotation(x)] for x in x_labels]
     ver_texts = [[images.GridAnnotation(y)] for y in y_labels]
     title_texts = [[images.GridAnnotation(z)] for z in z_labels]
@@ -392,15 +402,12 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
 
     shared.state.job_count = list_size * p.n_iter
 
-    def process_cell(x, y, z, ix, iy, iz):
+    def index(entry):
+        ix, iy, iz = entry[3:]
+        return ix + iy * len(xs) + iz * len(xs) * len(ys)
+
+    def store_cell(entry, processed):
         nonlocal processed_result
-
-        def index(ix, iy, iz):
-            return ix + iy * len(xs) + iz * len(xs) * len(ys)
-
-        shared.state.job = f"{index(ix, iy, iz) + 1} out of {list_size}"
-
-        processed: Processed = cell(x, y, z, ix, iy, iz)
 
         if processed_result is None:
             # Use our first processed result object as a template container to hold our full results
@@ -412,7 +419,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
             processed_result.index_of_first_image = 1
             processed_result.extra_images = []
 
-        idx = index(ix, iy, iz)
+        idx = index(entry)
         if processed.images:
             # Non-empty list indicates some degree of success
             processed_result.images[idx] = processed.images[0]
@@ -429,36 +436,30 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
                 cell_size = processed_result.images[0].size
             processed_result.images[idx] = Image.new(cell_mode, cell_size)
 
-    if first_axes_processed == "x":
-        for ix, x in enumerate(xs):
-            if second_axes_processed == "y":
-                for iy, y in enumerate(ys):
-                    for iz, z in enumerate(zs):
-                        process_cell(x, y, z, ix, iy, iz)
+    axes = {"x": xs, "y": ys, "z": zs}
+    order = [first_axes_processed, second_axes_processed]
+    order.append(next(axis for axis in axes if axis not in order))
+    x_index, y_index, z_index = (order.index(axis) for axis in "xyz")
+
+    def cells():
+        for entries in product(*(enumerate(axes[axis]) for axis in order)):
+            ix, x = entries[x_index]
+            iy, y = entries[y_index]
+            iz, z = entries[z_index]
+            yield x, y, z, ix, iy, iz
+
+    # Keep the cost-based traversal order and never batch across rows or planes.
+    for _, row in groupby(cells(), key=lambda entry: entry[4:]):
+        while entries := list(islice(row, cell_batch_size)):
+            shared.state.job = f"{index(entries[0]) + 1} out of {list_size}"
+            results = batch_cells(entries) if len(entries) > 1 and batch_cells else None
+            if results is None:
+                for entry in entries:
+                    shared.state.job = f"{index(entry) + 1} out of {list_size}"
+                    store_cell(entry, cell(*entry))
             else:
-                for iz, z in enumerate(zs):
-                    for iy, y in enumerate(ys):
-                        process_cell(x, y, z, ix, iy, iz)
-    elif first_axes_processed == "y":
-        for iy, y in enumerate(ys):
-            if second_axes_processed == "x":
-                for ix, x in enumerate(xs):
-                    for iz, z in enumerate(zs):
-                        process_cell(x, y, z, ix, iy, iz)
-            else:
-                for iz, z in enumerate(zs):
-                    for ix, x in enumerate(xs):
-                        process_cell(x, y, z, ix, iy, iz)
-    elif first_axes_processed == "z":
-        for iz, z in enumerate(zs):
-            if second_axes_processed == "x":
-                for ix, x in enumerate(xs):
-                    for iy, y in enumerate(ys):
-                        process_cell(x, y, z, ix, iy, iz)
-            else:
-                for iy, y in enumerate(ys):
-                    for ix, x in enumerate(xs):
-                        process_cell(x, y, z, ix, iy, iz)
+                for entry, result in zip(entries, results):
+                    store_cell(entry, result)
 
     if not processed_result:
         # Should never happen
@@ -657,6 +658,7 @@ class Script(scripts.Script):
         if not no_fixed_seeds:
             fix_seed(p)
 
+        original_batch_size = p.batch_size
         if not opts.return_grid:
             p.batch_size = 1
 
@@ -821,10 +823,7 @@ class Script(scripts.Script):
 
         grid_infotext = [None] * (1 + len(zs))
 
-        def cell(x, y, z, ix, iy, iz):
-            if shared.state.interrupted or shared.state.stopping_generation:
-                return Processed(p, [], p.seed, "")
-
+        def prepare_cell(x, y, z, ix, iy, iz):
             pc = copy(p)
             pc.extra_result_images = []
             pc.latents_after_sampling = []
@@ -846,6 +845,13 @@ class Script(scripts.Script):
             if vary_seeds_z:
                 pc.seed += iz * xdim * ydim
 
+            return pc
+
+        def cell(x, y, z, ix, iy, iz):
+            if shared.state.interrupted or shared.state.stopping_generation:
+                return Processed(p, [], p.seed, "")
+
+            pc = prepare_cell(x, y, z, ix, iy, iz)
             try:
                 res = process_images(pc)
             except Exception as e:
@@ -853,6 +859,12 @@ class Script(scripts.Script):
 
                 res = Processed(p, [], p.seed, "")
 
+                return res
+
+            record_grid_infotext(pc, ix, iy, iz)
+            return res
+
+        def record_grid_infotext(pc, ix, iy, iz):
             # Sets subgrid infotexts
             subgrid_index = 1 + iz
             if grid_infotext[subgrid_index] is None and ix == 0 and iy == 0:
@@ -885,10 +897,94 @@ class Script(scripts.Script):
 
                 grid_infotext[0] = processing.create_infotext(pc, pc.all_prompts, pc.all_seeds, pc.all_subseeds)
 
-            return res
+        cell_batch_size = 1
+        if (
+            isinstance(p, StableDiffusionProcessingTxt2Img)
+            and p.n_iter == original_batch_size == 1
+            and not (p.enable_hr or p.subseed_strength or no_fixed_seeds)
+            and p.refiner_checkpoint in (None, "", "None", "none")
+            and x_opt.label in {"Seed", "Prompt S/R", "Prompt order"}
+            and {x_opt, y_opt, z_opt} <= batch_axis_options
+        ):
+            cell_batch_size = min(4, max(1, int(p.override_settings.get("xyz_cell_batch_size", opts.xyz_cell_batch_size))))
+        can_batch = cell_batch_size > 1
+
+        def batch_cells(entries):
+            nonlocal can_batch, total_steps
+            if not can_batch or shared.state.interrupted or shared.state.stopping_generation or shared.state.skipped:
+                return None
+
+            cells = [prepare_cell(*entry) for entry in entries]
+            if any(type(cell.seed) is not int or cell.seed < 0 or not isinstance(cell.prompt, str) or not isinstance(cell.negative_prompt, str) for cell in cells):
+                return None
+
+            pc = copy(cells[0])
+            pc.extra_generation_params = copy(pc.extra_generation_params)
+            pc.override_settings = copy(pc.override_settings)
+            pc.comments = copy(pc.comments)
+            pc.latents_after_sampling = []
+            pc.extra_result_images = []
+            pc.prompt = [cell.prompt for cell in cells]
+            pc.negative_prompt = [cell.negative_prompt for cell in cells]
+            pc.seed = [cell.seed for cell in cells]
+            pc.subseed = [cell.subseed for cell in cells]
+            pc.batch_size = len(cells)
+            pc.do_not_save_grid = True
+            pc._xyz_cell_batch_size = len(cells)
+            completed = shared.state.job_no
+            res = None
+            try:
+                res = process_images(pc)
+            except scripts.XYZCellBatchIncompatible:
+                pass
+            except Exception as e:
+                errors.display(e, "generating X/Y/Z batch, disabling batching for this plot")
+                can_batch = False
+
+            if res is None:
+                # Release failed sampling tensors outside the exception handler.
+                try:
+                    if not pc.disable_extra_networks and pc.extra_network_data:
+                        processing.extra_networks.deactivate(pc, pc.extra_network_data)
+                except Exception as e:
+                    errors.display(e, "deactivating extra networks after failed X/Y/Z batch")
+
+                try:
+                    pc.close()
+                    pc.clear_prompt_cache()
+                    pc.rng = None
+                    pc.latents_after_sampling.clear()
+                    processing.devices.torch_gc()
+                except Exception as e:
+                    errors.display(e, "cleaning up failed X/Y/Z batch")
+
+                # Never retry a partially saved batch or a cancelled job.
+                if getattr(pc, "_xyz_outputs_started", False) or shared.state.interrupted or shared.state.stopping_generation or shared.state.skipped:
+                    return [Processed(candidate, [], candidate.seed, "") for candidate in cells]
+                shared.state.job_no = completed
+                return None
+
+            available = min(len(res.images), len(res.infotexts), len(res.all_seeds), len(cells))
+            total_steps -= pc.steps * (len(cells) - 1)
+            shared.total_tqdm.updateTotal(total_steps)
+            results = []
+            for i, (candidate, entry) in enumerate(zip(cells, entries)):
+                if i >= available:
+                    results.append(Processed(candidate, [], candidate.seed, ""))
+                    continue
+                if i == 0:
+                    record_grid_infotext(pc, *entry[3:])
+                individual = copy(res)
+                individual.extra_images = res.extra_images if i == 0 else []
+                individual.images = [res.images[i]]
+                individual.infotexts = [res.infotexts[i]]
+                individual.prompt = candidate.prompt
+                individual.seed = res.all_seeds[i]
+                results.append(individual)
+            return results
 
         with SharedSettingsStackHelper():
-            processed = draw_xyz_grid(p, xs=xs, ys=ys, zs=zs, x_labels=[x_opt.format_value(p, x_opt, x) for x in xs], y_labels=[y_opt.format_value(p, y_opt, y) for y in ys], z_labels=[z_opt.format_value(p, z_opt, z) for z in zs], cell=cell, draw_legend=draw_legend, include_lone_images=include_lone_images, include_sub_grids=include_sub_grids, first_axes_processed=first_axes_processed, second_axes_processed=second_axes_processed, margin_size=margin_size)
+            processed = draw_xyz_grid(p, xs=xs, ys=ys, zs=zs, x_labels=[x_opt.format_value(p, x_opt, x) for x in xs], y_labels=[y_opt.format_value(p, y_opt, y) for y in ys], z_labels=[z_opt.format_value(p, z_opt, z) for z in zs], cell=cell, draw_legend=draw_legend, include_lone_images=include_lone_images, include_sub_grids=include_sub_grids, first_axes_processed=first_axes_processed, second_axes_processed=second_axes_processed, margin_size=margin_size, cell_batch_size=cell_batch_size, batch_cells=batch_cells)
 
         # reset loading params to previous state
         refresh_loading_params_for_xyz_grid()
