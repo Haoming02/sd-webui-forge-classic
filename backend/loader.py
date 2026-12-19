@@ -182,9 +182,13 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             config = MiniMaxH3VideoVAE.load_config(config_path)
 
             dtype = memory_management.vae_dtype(allowed_dtypes=[torch.bfloat16, torch.float16, torch.float32])
+            quant_config = detect_quantization(state_dict)
+            if quant_config is not None:
+                logger.info(f"Using {quant_config.pop('layout')} for MiniMax H3 VAE")
+                quant_config["TE"] = False
 
             with no_init_weights():
-                with using_forge_operations(device=memory_management.cpu, dtype=dtype, extra_dtype="vae"):
+                with using_forge_operations(device=memory_management.cpu, dtype=dtype, extra_dtype=quant_config or "vae", compute_device=memory_management.vae_device(), compute_dtype=dtype):
                     model = MiniMaxH3VideoVAE.from_config(config)
 
             load_state_dict(model, state_dict)

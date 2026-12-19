@@ -11,6 +11,7 @@ from diffusers.configuration_utils import ConfigMixin, register_to_config
 from backend import memory_management
 from backend.nn._vae import ProcessLatent
 from backend.operations import scaled_dot_product_attention
+from backend.operations_mixed_precision import linear_input_act
 from backend.quant_ops import ck
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -239,13 +240,8 @@ class FeedForward(nn.Module):
         self.w2 = nn.Linear(inner_dim, dim, bias=bias)
 
     def forward(self, x, pre_norm, residual, residual_scale):
-        h = self.w1(pre_norm(x))
-        half = h.shape[-1] // 2
-        h = F.silu(h[..., :half]) * h[..., half:]
-        out = self.w2(h)
-        if residual is not None:
-            out = out + residual * residual_scale
-        return out
+        h = linear_input_act(self.w1, x, "rms_norm", act_weight=pre_norm.weight, act_eps=pre_norm.eps)
+        return linear_input_act(self.w2, h, "swiglu", residual=residual, residual_scale=residual_scale)
 
 
 class Attention(nn.Module):
@@ -263,16 +259,13 @@ class Attention(nn.Module):
 
     def forward(self, x, rotary_pos_emb, pre_norm, residual=None, residual_scale=None):
         out = self.attend(x, rotary_pos_emb, pre_norm)
-        out = self.to_out(out)
-        if residual is not None:
-            out = out + residual * residual_scale
-        return out
+        return linear_input_act(self.to_out, out, None, residual=residual, residual_scale=residual_scale)
 
     def attend(self, x, rotary_pos_emb, pre_norm):
         # [B, L, dim] -> attention output [B, L, dim], before the out-projection
         batch_size, seq_len, _ = x.shape
 
-        qkv = self.to_qkv(pre_norm(x))
+        qkv = linear_input_act(self.to_qkv, x, "rms_norm", act_weight=pre_norm.weight, act_eps=pre_norm.eps)
         qkv = qkv.view(batch_size, seq_len, -1, 3 * self.dim_head)
         query, key, value = torch.chunk(qkv, 3, dim=-1)
         query, key, value = query.contiguous(), key.contiguous(), value.contiguous()
@@ -318,8 +311,8 @@ class TransformerBlock(nn.Module):
         return self.post_attention(self.attn.attend(x, rotary_pos_emb, self.norm1), x)
 
     def post_attention(self, out, x):
-        # out-projection and feed-forward, each adding its scaled residual
-        x = self.attn.to_out(out) + x * self._residual_scale(self.scale1, x)
+        # Scale each projection before adding it to the residual stream.
+        x = linear_input_act(self.attn.to_out, out, None, residual=x, residual_scale=self._residual_scale(self.scale1, x))
         return self.ff(x, pre_norm=self.norm2, residual=x, residual_scale=self._residual_scale(self.scale2, x))
 
 
@@ -484,7 +477,7 @@ class NonCausalViT3DDecoder(nn.Module):
             for b, (r0, r1) in enumerate(rows):
                 s0 = (b % R) * slot_rows
                 s1 = s0 + r1 - r0
-                qkv = blk.attn.to_qkv(blk.norm1(x[r0:r1]))
+                qkv = linear_input_act(attn.to_qkv, x[r0:r1], "rms_norm", act_weight=blk.norm1.weight, act_eps=blk.norm1.eps)
                 qq, kk, vv = qkv.view(1, r1 - r0, heads, 3 * dh).chunk(3, -1)
                 qq, kk = attn.rms_rope(qq, kk, self.pos_embed(ids[None, r0:r1].to(z.dtype)))
                 q[s0:s1], k[s0:s1], v[s0:s1] = qq[0], kk[0], vv[0]

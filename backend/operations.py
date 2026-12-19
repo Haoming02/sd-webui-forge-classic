@@ -701,6 +701,8 @@ def using_forge_operations(
     manual_cast_enabled: bool = False,
     sd_dtype: torch.dtype = None,
     extra_dtype: str | dict = None,
+    compute_device: torch.device = None,
+    compute_dtype: torch.dtype = None,
 ):
 
     if extra_dtype is None and dtype == sd_dtype and memory_management.is_device_cpu(device):
@@ -713,8 +715,8 @@ def using_forge_operations(
     if isinstance(extra_dtype, dict):
         # https://github.com/Comfy-Org/ComfyUI/blob/v0.16.4/comfy/ops.py#L950
 
-        _device = memory_management.get_torch_device()
-        _dtype = torch.bfloat16 if memory_management.should_use_bf16(_device) else torch.float32
+        _device = compute_device or memory_management.get_torch_device()
+        _dtype = compute_dtype or (torch.bfloat16 if memory_management.should_use_bf16(_device) else torch.float32)
         disabled = _get_disabled_quants(_device)
 
         _full: bool = extra_dtype.pop("TE", False)  # https://github.com/Comfy-Org/ComfyUI/blob/v0.16.4/comfy/sd1_clip.py#L114
