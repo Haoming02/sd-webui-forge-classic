@@ -44,6 +44,58 @@ logger.debug("Models will always be loaded safely")
 
 MMAP_TORCH_FILES = args.mmap_torch_files
 DISABLE_MMAP = args.disable_mmap
+PREFETCH_MODELS = args.prefetch_models
+
+
+def prefetch_file(path: os.PathLike, *, block_size: int = 64 << 20, threads: int = 8):
+    """
+    Read the whole file once so that it lands in the OS page cache.
+
+    safetensors and gguf files are memory-mapped; when a file is not cached yet, copying the tensors out of the
+    mapping pages it in through small readahead windows, far below the speed of the disk.
+    A few parallel sequential reads fill the cache at the full speed of the drive instead.
+    (posix_fadvise(WILLNEED) / readahead(2) are not reliable for this: they may only read a few hundred KB.)
+
+    The threads only wait on I/O, so their count is about keeping several reads in flight, not about CPU cores:
+    8 threads restricted to 2 cores read just as fast; 1 thread reaches about half of an NVMe drive's speed.
+    """
+
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import psutil
+
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return
+
+    if size < (256 << 20) or size > psutil.virtual_memory().available * 3 // 4:
+        return
+
+    def _read(start: int):
+        buffer = memoryview(bytearray(block_size))
+        with open(path, "rb", buffering=0) as file:
+            file.seek(start)
+            remaining = min(chunk, size - start)
+            while remaining > 0:
+                n = file.readinto(buffer[: min(block_size, remaining)])
+                if not n:
+                    break
+                remaining -= n
+
+    chunk = -(-size // threads)
+    chunk = -(-chunk // block_size) * block_size
+
+    t = time.perf_counter()
+    try:
+        with ThreadPoolExecutor(threads) as pool:
+            list(pool.map(_read, range(0, size, chunk)))
+    except OSError as e:
+        logger.warning(f'Failed to prefetch "{path}": {e}')
+        return
+
+    logger.info(f'Prefetched "{os.path.basename(path)}" ({size / 1e9:.1f} GB) in {time.perf_counter() - t:.1f}s')
 
 
 def read_arbitrary_config(directory: os.PathLike) -> dict:
@@ -63,6 +115,9 @@ def load_torch_file(ckpt: str, *, safe_load=True, device=None, return_metadata=F
 
     device = device or torch.device("cpu")
     metadata = None
+
+    if PREFETCH_MODELS and ckpt.lower().endswith((".safetensors", ".sft", ".gguf")):
+        prefetch_file(ckpt)
 
     if ckpt.lower().endswith((".safetensors", ".sft")):
         try:

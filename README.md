@@ -366,6 +366,8 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
     - `64` / `128` / `256` / `512`
 - `--force-w4a8`: Always load `convrot_w4a4` models in `w4a8` format instead
     - improve quality
+- `--prefetch-models`: Read `safetensors` / `gguf` files into the RAM cache before loading them
+    - speed up the first load of a model that is not cached yet
 
 <br>
 
