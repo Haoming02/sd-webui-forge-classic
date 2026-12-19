@@ -1407,7 +1407,11 @@ def unload_model(model: "ModelPatcher") -> bool:
 
 
 def unload_all_models():
-    free_memory(1e30, get_torch_device())
+    # Snapshot the devices before free_memory mutates current_loaded_models.
+    devices = {loaded.device for loaded in current_loaded_models if loaded.device.type == "cuda"}
+    devices.add(get_torch_device())
+    for device in devices:
+        free_memory(1e30, device)
 
 
 # region Streams
