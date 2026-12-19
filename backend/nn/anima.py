@@ -32,8 +32,9 @@ BLOCK_MAPPINGS: Final[dict[tuple[int, int], list[int]]] = {
 }
 
 
-def _fn(x: torch.Tensor, _norm: nn.Module, y: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
-    return torch.addcmul(z, _norm(x), 1 + y)
+def _fn(x: torch.Tensor, _norm: nn.LayerNorm, y: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+    # ck.adaln silently returns wrong values when scale/shift dtype differs from x (fp16 keeps the residual in fp32)
+    return ck.adaln(x, y.to(x.dtype), z.to(x.dtype), _norm.eps)
 
 
 # region DiT
