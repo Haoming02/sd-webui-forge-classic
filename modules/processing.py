@@ -27,7 +27,7 @@ from backend import args, memory_management
 from backend.logging import setup_logger
 from backend.modules.k_prediction import rescale_zero_terminal_snr_sigmas
 from backend.utils import hash_tensor
-from modules import devices, errors, extra_networks, images, infotext_utils, masking, profiling, prompt_parser, rng, scripts, sd_samplers, sd_samplers_common, sd_unet, sd_vae_approx
+from modules import devices, errors, extra_networks, images, infotext_utils, masking, profiling, prompt_parser, prompt_prefetch, rng, scripts, sd_samplers, sd_samplers_common, sd_unet, sd_vae_approx
 from modules.sd_models import apply_token_merging, forge_model_reload
 from modules.sd_samplers_common import approximation_indexes, decode_first_stage, images_tensor_to_samples
 from modules.shared import cmd_opts, opts, state
@@ -798,7 +798,8 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     if p.scripts is not None:
         p.scripts.before_process(p)
 
-    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data}
+    # Existing config files can omit newly registered options. Restore their defaults too.
+    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings if k in opts.data or k in opts.data_labels}
 
     try:
         # if no checkpoint override or the override checkpoint can't be found, remove override entry and load opts checkpoint
@@ -924,6 +925,12 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         if state.job_count == -1:
             state.job_count = p.n_iter
 
+        prefetch = None
+        if isinstance(p, StableDiffusionProcessingTxt2Img) and p.n_iter > 1 and not p.enable_hr and p.refiner_checkpoint_info is None:
+            size = min(20, max(1, int(opts.krea2_prompt_prefetch)))
+            if size > 1 and hasattr(p.sd_model, "can_prefetch_prompts"):
+                prefetch = prompt_prefetch.PromptPrefetch(size)
+
         for n in range(p.n_iter):
             p.iteration = n
 
@@ -967,7 +974,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
 
-            p.setup_conds()
+            if prefetch is None:
+                p.setup_conds()
+            else:
+                p._background_encode = prefetch.setup_conds(p)
 
             p.extra_generation_params.update(p.sd_model.extra_generation_params)
 
@@ -1201,6 +1211,7 @@ def old_hires_fix_first_pass_dimensions(width: int, height: int) -> tuple[int, i
 
 @dataclass(repr=False)
 class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
+    _background_encode = None
     enable_hr: bool = False
     denoising_strength: float = 0.75
     firstphase_width: int = 0
@@ -1377,7 +1388,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                 x = self.modified_noise
                 self.modified_noise = None
 
-            samples = self.sampler.sample(self, x, conditioning, unconditional_conditioning, image_conditioning=self.txt2img_image_conditioning(x))
+            work, self._background_encode = self._background_encode, None
+            with prompt_prefetch.during_sampling(work):
+                samples = self.sampler.sample(self, x, conditioning, unconditional_conditioning, image_conditioning=self.txt2img_image_conditioning(x))
             del x
 
             if not self.enable_hr:

@@ -27,10 +27,15 @@ class Qwen359BEngine:
         else:
             return [self.tokenizer.tokenizer(self.llama_template.format(t))["input_ids"] for t in texts]
 
-    def __call__(self, texts: list[str], images: list[torch.Tensor] = []) -> list[torch.Tensor]:
+    def __call__(self, texts: list[str], images: list[torch.Tensor] = [], *, prompt_cache=None) -> list[torch.Tensor]:
         if any(emphasis.uses_emphasis(text) for text in texts):
             dynamic_args.last_extra_generation_params["Emphasis"] = "None"
 
+        if prompt_cache is not None and not images:
+            return prompt_cache.encode(texts, self.encode)
+        return self.encode(texts, images)
+
+    def encode(self, texts: list[str], images: list[torch.Tensor] = []) -> list[torch.Tensor]:
         zs: list[torch.Tensor] = []
         cache: dict[str, torch.Tensor] = {}
 
