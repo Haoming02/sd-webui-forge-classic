@@ -363,3 +363,29 @@ def hash_tensor(x: torch.Tensor) -> int:
         return torch.hash_tensor(x.cpu()).item()
     else:
         return hash(tuple(x.reshape(-1).tolist()))
+
+
+def pack_latents(latents):
+    # https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/utils.py#L1445
+    latent_shapes = []
+    tensors = []
+    for tensor in latents:
+        latent_shapes.append(tensor.shape)
+        tensors.append(tensor.reshape(tensor.shape[0], 1, -1))
+
+    latent = torch.cat(tensors, dim=-1)
+    return latent, latent_shapes
+
+
+def unpack_latents(combined_latent, latent_shapes):
+    # https://github.com/Comfy-Org/ComfyUI/blob/master/comfy/utils.py#L1455
+    if len(latent_shapes) > 1:
+        output_tensors = []
+        for shape in latent_shapes:
+            cut = math.prod(shape[1:])
+            tens = combined_latent[:, :, :cut]
+            combined_latent = combined_latent[:, :, cut:]
+            output_tensors.append(tens.reshape([tens.shape[0]] + list(shape)[1:]))
+    else:
+        output_tensors = [combined_latent]
+    return output_tensors

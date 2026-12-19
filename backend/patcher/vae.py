@@ -161,7 +161,7 @@ class VAE:
             self.downscale_ratio = (lambda a: max(0, math.floor((a + 3) / 4)), 8, 8)
             self.downscale_index_formula = (4, 8, 8)
             self.latent_dim = 3
-            self.latent_channels = int(model.config.z_dim)  # 16
+            self.latent_channels = int(getattr(model.config, "z_dim", None) or model.config.latent_channels)
             if hasattr(model.decoder, "head"):
                 self.output_channels = int(model.decoder.head[-1].out_channels)  # 3 | 4
 

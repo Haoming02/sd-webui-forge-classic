@@ -690,6 +690,45 @@ class PiD(BASE):
             return {"gemma2_2b": "text_encoder"}
 
 
+class MiniMaxH3(BASE):
+    huggingface_repo = "MiniMaxAI/MiniMax-H3"
+
+    unet_config = {
+        "image_model": "minimax_h3",
+    }
+
+    sampling_settings = {
+        "shift": 12.0,
+        "audio_shift": 3.0,
+    }
+
+    memory_usage_factor = 0.114
+
+    unet_extra_config = {}
+    latent_format = latent.MiniMaxH3AV
+
+    supported_inference_dtypes = [torch.bfloat16, torch.float32]
+
+    vae_key_prefix = ["vae."]
+    text_encoder_key_prefix = ["text_encoders."]
+
+    unet_target = "transformer"
+
+    def clip_target(self, state_dict: dict):
+        return {"qwen3vl_32b.transformer": "text_encoder"}
+
+    def model_type(self, state_dict):
+        return ModelType.FLOW
+
+
+class MiniMaxH3Image(MiniMaxH3):
+    unet_config = {
+        "image_model": "minimax_h3_image",
+    }
+
+    sampling_settings = {}
+    latent_format = latent.MiniMaxH3Video
+
 models = [
     SD15,
     SDXL,
@@ -710,4 +749,6 @@ models = [
     MOSSImage,
     Krea2,
     PiD,
+    MiniMaxH3,
+    MiniMaxH3Image,
 ]
