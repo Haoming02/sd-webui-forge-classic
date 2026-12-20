@@ -14,7 +14,7 @@ from einops.layers.torch import Rearrange
 from torch import nn
 from torchvision.transforms import InterpolationMode, functional
 
-from backend.args import dynamic_args
+from backend.args import args, dynamic_args
 from backend.attention import attention_function
 from backend.memory_management import is_device_mps
 from backend.operations import (
@@ -32,8 +32,14 @@ BLOCK_MAPPINGS: Final[dict[tuple[int, int], list[int]]] = {
 }
 
 
-def _fn(x: torch.Tensor, _norm: nn.Module, y: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+def _fn(x: torch.Tensor, _norm: nn.LayerNorm, y: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
     return torch.addcmul(z, _norm(x), 1 + y)
+
+
+if args.ck_anima:
+
+    def _fn(x: torch.Tensor, _norm: nn.LayerNorm, y: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+        return ck.adaln(x, y.to(x.dtype), z.to(x.dtype), _norm.eps)
 
 
 # region DiT
@@ -300,7 +306,6 @@ class Block(nn.Module):
         extra_per_block_pos_emb: Optional[torch.Tensor] = None,
         transformer_options: Optional[dict] = {},
     ) -> torch.Tensor:
-        residual_dtype = x_B_T_H_W_D.dtype
         compute_dtype = emb_B_T_D.dtype
         if extra_per_block_pos_emb is not None:
             x_B_T_H_W_D = x_B_T_H_W_D + extra_per_block_pos_emb
@@ -341,7 +346,9 @@ class Block(nn.Module):
             h=H,
             w=W,
         )
-        x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_self_attn_B_T_1_1_D.to(residual_dtype), result_B_T_H_W_D.to(residual_dtype))
+
+        # addcmul handles mixed-precision operands with the FP32 residual in FP16 mode.
+        x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_self_attn_B_T_1_1_D, result_B_T_H_W_D)
 
         def _x_fn(_x_B_T_H_W_D: torch.Tensor, layer_norm_cross_attn: Callable, _scale_cross_attn_B_T_1_1_D: torch.Tensor, _shift_cross_attn_B_T_1_1_D: torch.Tensor, transformer_options: Optional[dict] = {}) -> torch.Tensor:
             _normalized_x_B_T_H_W_D = _fn(_x_B_T_H_W_D, layer_norm_cross_attn, _scale_cross_attn_B_T_1_1_D, _shift_cross_attn_B_T_1_1_D)
@@ -366,7 +373,7 @@ class Block(nn.Module):
             shift_cross_attn_B_T_1_1_D,
             transformer_options=transformer_options,
         )
-        x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_cross_attn_B_T_1_1_D.to(residual_dtype), result_B_T_H_W_D.to(residual_dtype))
+        x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_cross_attn_B_T_1_1_D, result_B_T_H_W_D)
 
         normalized_x_B_T_H_W_D = _fn(
             x_B_T_H_W_D,
@@ -375,7 +382,7 @@ class Block(nn.Module):
             shift_mlp_B_T_1_1_D,
         )
         result_B_T_H_W_D = self.mlp(normalized_x_B_T_H_W_D.to(compute_dtype))
-        x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_mlp_B_T_1_1_D.to(residual_dtype), result_B_T_H_W_D.to(residual_dtype))
+        x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_mlp_B_T_1_1_D, result_B_T_H_W_D)
         return x_B_T_H_W_D
 
 

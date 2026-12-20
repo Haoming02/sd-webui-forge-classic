@@ -6,6 +6,7 @@ import gradio as gr
 import gradio.blocks
 import gradio.component_meta
 import gradio.events
+from gradio.context import get_blocks_context
 
 from modules import patches, scripts, ui_tempdir
 
@@ -28,19 +29,20 @@ def add_classes_to_gradio_component(comp: gr.components.Component):
 def IOComponent_init(self, *args, **kwargs):
     self.webui_tooltip = kwargs.pop("tooltip", None)
 
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.before_component(self, **kwargs)
-
-    scripts.script_callbacks.before_component_callback(self, **kwargs)
+    # Gradio constructs temporary components outside Blocks to apply updates
+    if in_blocks := get_blocks_context() is not None:
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.before_component(self, **kwargs)
+        scripts.script_callbacks.before_component_callback(self, **kwargs)
 
     res = original_IOComponent_init(self, *args, **kwargs)
 
     add_classes_to_gradio_component(self)
 
-    scripts.script_callbacks.after_component_callback(self, **kwargs)
-
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.after_component(self, **kwargs)
+    if in_blocks:
+        scripts.script_callbacks.after_component_callback(self, **kwargs)
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.after_component(self, **kwargs)
 
     return res
 
@@ -58,19 +60,19 @@ def Block_get_config(self):
 
 
 def BlockContext_init(self, *args, **kwargs):
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.before_component(self, **kwargs)
-
-    scripts.script_callbacks.before_component_callback(self, **kwargs)
+    if in_blocks := get_blocks_context() is not None:
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.before_component(self, **kwargs)
+        scripts.script_callbacks.before_component_callback(self, **kwargs)
 
     res = original_BlockContext_init(self, *args, **kwargs)
 
     add_classes_to_gradio_component(self)
 
-    scripts.script_callbacks.after_component_callback(self, **kwargs)
-
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.after_component(self, **kwargs)
+    if in_blocks:
+        scripts.script_callbacks.after_component_callback(self, **kwargs)
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.after_component(self, **kwargs)
 
     return res
 

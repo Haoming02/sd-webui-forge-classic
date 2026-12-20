@@ -283,7 +283,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 - [X] Update `gguf`
     - support new quant types
 - [X] Update to latest PyTorch
-    - `torch==2.15.0+cu130`
+    - `torch==2.15.0+cu134`
 
 > [!Note]
 > If your GPU does not support the latest PyTorch, manually [install](https://github.com/Haoming02/sd-webui-forge-classic/wiki/Extra-Installations#older-pytorch) older version of PyTorch
@@ -371,8 +371,6 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 
 - `--disable-preset`: Remove the specified Preset(s) from the dropdown and editor
 - `--sort-preset`: Sort the Preset dropdown alphabetically
-- `--automatic-shift`: Calculate the `Shift` automatically based on generation `Width` and `Height`
-    - override UI value
 
 <br>
 

@@ -1,8 +1,9 @@
-from modules import errors, scripts, shared, ui_components, ui_settings, infotext_utils
-from modules.ui_components import FormColumn
+import math
 
 import gradio as gr
-import math
+
+from modules import errors, infotext_utils, scripts, shared, ui_components, ui_settings
+from modules.ui_components import FormColumn
 
 
 class ExtraOptionsSection(scripts.Script):
@@ -13,7 +14,7 @@ class ExtraOptionsSection(scripts.Script):
         self.setting_names = None
 
     def title(self):
-        return "Extra options"
+        return "Extra Options"
 
     def show(self, is_img2img):
         return scripts.AlwaysVisible
@@ -30,10 +31,13 @@ class ExtraOptionsSection(scripts.Script):
             if na in extra_options:
                 extra_options.remove(na)
 
+        if not extra_options:
+            return None
+
         mapping = {k: v for v, k in infotext_utils.INFOTEXT_TO_SETTING}
 
         with gr.Blocks() as interface:
-            with gr.Accordion("Options", open=False, elem_id=elem_id_tabname) if shared.opts.extra_options_accordion and extra_options else gr.Group(elem_id=elem_id_tabname):
+            with gr.Accordion("Options", open=False, elem_id=elem_id_tabname) if shared.opts.extra_options_accordion else gr.Group(elem_id=elem_id_tabname):
 
                 row_count = math.ceil(len(extra_options) / shared.opts.extra_options_cols)
 
@@ -78,7 +82,7 @@ shared.options_templates.update(
     shared.options_section(
         ("settings_in_ui", "Settings in UI", "ui"),
         {
-            "settings_in_ui": shared.OptionHTML("This page allows you to add some settings to the main interface of txt2img and img2img tabs."),
+            "settings_in_ui": shared.OptionHTML("This page allows you to duplicate settings into the txt2img and img2img tabs, which override the set value <ins>during</ins> generation. The changes are reverted once the generation is finished.<br><b>e.g.</b> for quick A/B testing"),
             "extra_options_txt2img": shared.OptionInfo(
                 [],
                 "Settings for txt2img",
@@ -86,7 +90,7 @@ shared.options_templates.update(
                 lambda: {"choices": list(shared.opts.data_labels.keys())},
             )
             .js("info", "settingsHintsShowQuicksettings")
-            .info("setting entries that also appear in txt2img interfaces")
+            .info("entries to also appear in txt2img interface")
             .needs_reload_ui(),
             "extra_options_img2img": shared.OptionInfo(
                 [],
@@ -95,17 +99,17 @@ shared.options_templates.update(
                 lambda: {"choices": list(shared.opts.data_labels.keys())},
             )
             .js("info", "settingsHintsShowQuicksettings")
-            .info("setting entries that also appear in img2img interfaces")
+            .info("entries to also appear in img2img interface")
             .needs_reload_ui(),
             "extra_options_cols": shared.OptionInfo(
                 1,
-                "Number of columns for added settings",
+                "Number of Columns for the added Settings",
                 gr.Slider,
-                {"step": 1, "minimum": 1, "maximum": 20},
+                {"step": 1, "minimum": 1, "maximum": 10},
             )
-            .info("displayed amount will depend on the actual browser window width")
+            .info("actual count depends on the browser window width")
             .needs_reload_ui(),
-            "extra_options_accordion": shared.OptionInfo(False, "Place added settings into an accordion").needs_reload_ui(),
+            "extra_options_accordion": shared.OptionInfo(False, "Place the added Settings under an Accordion").needs_reload_ui(),
         },
     )
 )

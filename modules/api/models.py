@@ -193,6 +193,9 @@ class ProgressResponse(BaseModel):
 
 fields = {}
 for key, metadata in opts.data_labels.items():
+    if key.startswith("_"):
+        continue
+
     value = opts.data.get(key)
     optType = opts.typemap.get(type(metadata.default), type(metadata.default)) if metadata.default else Any
 

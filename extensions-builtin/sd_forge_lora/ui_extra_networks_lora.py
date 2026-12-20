@@ -58,8 +58,12 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         else:
             sd_version = "Unknown"
 
-        if enable_filter and shared.opts.lora_preset_filter and sd_version not in ("Unknown", shared.opts.forge_preset):
-            return None
+        if enable_filter and shared.opts.lora_preset_filter:
+            from modules_forge.main_entry import ALL_PRESETS
+
+            preset = ALL_PRESETS.get(shared.opts.forge_preset)
+            if preset is not None and sd_version not in ("Unknown", preset.arch):
+                return None
 
         return item
 

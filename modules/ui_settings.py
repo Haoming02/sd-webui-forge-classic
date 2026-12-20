@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 
 import gradio as gr
+import gradio.blocks as grb
 
 from modules import script_callbacks, scripts, sd_models, shared, shared_items, sysinfo, timer, ui_common
 from modules.call_queue import wrap_gradio_call_no_job
@@ -12,7 +13,7 @@ from modules.ui_components import FormRow
 from modules.ui_gradio_extensions import reload_javascript
 from modules_forge import main_entry
 
-CURRENT_ROW: gr.Row = None
+CURRENT_BLOCK: grb.BlockContext = None
 
 
 def get_value_for_setting(key):
@@ -49,15 +50,15 @@ def create_setting_component(key, is_quicksettings=False):
 
     if comp == gr.State:
         return gr.State(fun())
-    elif comp == FormRow:
-        global CURRENT_ROW
+    elif isinstance(comp, type) and issubclass(comp, (gr.Row, gr.Column, gr.Group)):
+        global CURRENT_BLOCK
 
-        if CURRENT_ROW is None:
-            CURRENT_ROW = FormRow()
-            CURRENT_ROW.__enter__()
+        if CURRENT_BLOCK is None:
+            CURRENT_BLOCK = comp()
+            CURRENT_BLOCK.__enter__()
         else:
-            CURRENT_ROW.__exit__()
-            CURRENT_ROW = None
+            CURRENT_BLOCK.__exit__()
+            CURRENT_BLOCK = None
 
         return gr.State(None)
 
@@ -359,7 +360,8 @@ class UiSettings:
             if shared.opts.sd_modules_dropdown_use_short:
                 modules = [main_entry.module_map[m] for m in modules]
 
-            return [gr.update(value=model.name), gr.update(value=modules) if modules else gr.skip()]
+            checkpoint_value = model.short_title if shared.opts.sd_checkpoint_dropdown_use_short else model.name
+            return [gr.update(value=checkpoint_value), gr.update(value=modules) if modules else gr.skip()]
 
         button_set_checkpoint.click(
             fn=_change_model,
