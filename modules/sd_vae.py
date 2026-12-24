@@ -20,6 +20,7 @@ checkpoint_info: "sd_models.CheckpointInfo" = None
 @torch.inference_mode()
 def _load_vae_dict(model, vae_sd: dict):
     sd = {k: v for k, v in vae_sd.items() if k[0:4] != "loss" and k not in vae_ignore_keys}
+    model.forge_objects.vae.patcher.backup.clear()
     model.first_stage_model.load_state_dict(sd)
 
 

@@ -88,6 +88,9 @@ def wipe_lowvram_weight(m: "ForgeWeights"):
         m.bias_function = []
 
 
+WeightBackup = collections.namedtuple("WeightBackup", ["weight", "inplace_update"])
+
+
 class LowVramPatch:
     def __init__(self, key, patches):
         self.key = key
@@ -451,7 +454,7 @@ class ModelPatcher:
         inplace_update = self.weight_inplace_update or inplace_update
 
         if key not in self.backup and not return_weight:
-            self.backup[key] = collections.namedtuple("Dimension", ["weight", "inplace_update"])(weight.to(device=self.offload_device, copy=inplace_update), inplace_update)
+            self.backup[key] = WeightBackup(weight.to(device=self.offload_device, copy=inplace_update), inplace_update)
 
         temp_dtype = memory_management.lora_compute_dtype(device_to) if key in self.patches else None
         if device_to is not None:
@@ -473,6 +476,13 @@ class ModelPatcher:
                 utils.set_attr(self.model, key, out_weight)
         else:
             return set_func(out_weight, inplace_update=inplace_update, seed=string_to_seed(key), return_weight=return_weight)
+
+    def keep_cpu_weight(self, key, param):
+        if key in self.backup or not memory_management.is_device_cpu(param.device):
+            return
+        if getattr(param, "gguf_cls", None) is not None:  # GGUF
+            return
+        self.backup[key] = WeightBackup(param.data, False)
 
     def pin_weight_to_device(self, key):
         weight, _, _ = get_key_weight(self.model, key)
@@ -592,6 +602,9 @@ class ModelPatcher:
             if bias_key in self.weight_wrapper_patches:
                 m.bias_function.extend(self.weight_wrapper_patches[bias_key])
 
+        keep_weights = lowvram_counter > 0 and not utils.DISABLE_MMAP and not memory_management.is_device_cpu(device_to)
+        weight_uses = collections.Counter(id(p) for _, p in self.model.named_parameters(remove_duplicate=False))
+
         load_completely.sort(reverse=True)
         for x in load_completely:
             n = x[1]
@@ -605,6 +618,9 @@ class ModelPatcher:
                 key = key_param_name_to_key(n, param)
                 self.unpin_weight(key)
                 self.patch_weight_to_device(key, device_to=device_to)
+                # skip Nunchaku layers and shared weights
+                if keep_weights and hasattr(m, "parameters_manual_cast") and weight_uses[id(params[param])] == 1:
+                    self.keep_cpu_weight(key, params[param])
 
             memory_management.synchronize()
 
