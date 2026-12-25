@@ -160,6 +160,9 @@ class PromptsFromTexts(scripts.Script):
             state.job = f"{state.job_no + 1} out of {state.job_count}"
 
             copy_p = copy.copy(p)
+            # processing changes both, and one line must not affect the next
+            copy_p.override_settings = p.override_settings.copy()
+            copy_p.extra_generation_params = p.extra_generation_params.copy()
             for k, v in args.items():
                 if k == "sd_model":
                     copy_p.override_settings["sd_model_checkpoint"] = v
