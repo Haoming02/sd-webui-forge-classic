@@ -103,8 +103,6 @@ class ClipEngine:
 
         embeddings = self.text_encoder.transformer.text_model.embeddings
         embeddings.position_ids = embeddings.position_ids.to(device=device)
-        embeddings.position_embedding = embeddings.position_embedding.to(dtype=torch.float32)
-        embeddings.token_embedding = embeddings.token_embedding.to(dtype=torch.float32)
 
         outputs = self.text_encoder.transformer(tokens, output_hidden_states=True)
 

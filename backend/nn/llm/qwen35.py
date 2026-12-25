@@ -207,7 +207,7 @@ class Qwen35VisionModel(nn.Module):
                 idx_list[j].extend(indices[j].tolist())
                 weight_list[j].extend(weights[j].tolist())
         idx_tensor = torch.tensor(idx_list, dtype=torch.long, device=device)
-        weight_tensor = torch.tensor(weight_list, dtype=self.pos_embed.weight.dtype, device=device)
+        weight_tensor = torch.tensor(weight_list, dtype=torch.float32, device=device)
         pos_embeds = self.pos_embed(idx_tensor).to(device) * weight_tensor[:, :, None]
         patch_pos_embeds = pos_embeds[0] + pos_embeds[1] + pos_embeds[2] + pos_embeds[3]
         patch_pos_embeds = patch_pos_embeds.split([h * w for h, w in zip(grid_hs, grid_ws)])

@@ -4,18 +4,26 @@ import torch
 
 
 def load_state_dict(model: torch.nn.Module, sd: dict[str, torch.Tensor], ignore_errors: list[str] = [], log_name: str = None, ignore_start: str | list[str] = None):
+    from backend.operations import ForgeOperations, ForgeOperationsGGUF
+
     gguf_targets = dict(model.named_parameters())
     gguf_targets.update(model.named_buffers())
     gguf_entries = [(name, tensor) for name, tensor in sd.items() if name in gguf_targets and getattr(tensor, "gguf_cls", None) is not None]
 
     if gguf_entries:
         from backend.loader_gguf import dequantize
-        from backend.operations import ForgeOperationsGGUF
 
         gguf_layers = (ForgeOperationsGGUF.Linear, ForgeOperationsGGUF.Conv2d, ForgeOperationsGGUF.Embedding)
         for name, tensor in gguf_entries:
             if not isinstance(model.get_submodule(name.rpartition(".")[0]), gguf_layers):
                 sd[name] = dequantize(tensor, dtype=gguf_targets[name].dtype)
+
+    # Embedding is created in fp32; without this, 16-bit weights would double in size
+    for name, module in model.named_modules():
+        if isinstance(module, ForgeOperations.Embedding) and module.parameters_manual_cast:
+            entry = sd.get(f"{name}.weight", None)
+            if entry is not None and entry.dtype in (torch.float16, torch.bfloat16):
+                module.to(dtype=entry.dtype)
 
     is_meta = any(p.is_meta for p in model.parameters())
 
