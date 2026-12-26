@@ -25,7 +25,7 @@ def process_model_tag(tag):
 
 
 def process_string_tag(tag):
-    return tag
+    return str(tag)
 
 
 def process_int_tag(tag):
@@ -37,7 +37,7 @@ def process_float_tag(tag):
 
 
 def process_boolean_tag(tag):
-    return True if (tag == "true") else False
+    return True if tag.lower() in ("1", "t", "true") else False
 
 
 prompt_tags = {
@@ -49,37 +49,37 @@ prompt_tags = {
     "negative_prompt": process_string_tag,
     "styles": process_string_tag,
     "seed": process_int_tag,
-    "subseed_strength": process_float_tag,
     "subseed": process_int_tag,
-    "seed_resize_from_h": process_int_tag,
+    "subseed_strength": process_float_tag,
     "seed_resize_from_w": process_int_tag,
+    "seed_resize_from_h": process_int_tag,
     "sampler_index": process_int_tag,
     "sampler_name": process_string_tag,
+    "scheduler": process_string_tag,
     "batch_size": process_int_tag,
     "n_iter": process_int_tag,
     "steps": process_int_tag,
     "cfg_scale": process_float_tag,
+    "shift": process_float_tag,
     "width": process_int_tag,
     "height": process_int_tag,
     "restore_faces": process_boolean_tag,
     "tiling": process_boolean_tag,
     "do_not_save_samples": process_boolean_tag,
     "do_not_save_grid": process_boolean_tag,
-    "scheduler": process_string_tag,
     "denoising_strength": process_float_tag,
     "enable_hr": process_boolean_tag,
     "hr_sampler_name": process_string_tag,
     "hr_scheduler": process_string_tag,
     "hr_second_pass_steps": process_int_tag,
     "hr_cfg": process_float_tag,
+    "hr_shift": process_float_tag,
     "hr_scale": process_float_tag,
     "hr_upscaler": process_string_tag,
     "hr_resize_x": process_int_tag,
     "hr_resize_y": process_int_tag,
     "hr_prompt": process_string_tag,
     "hr_negative_prompt": process_string_tag,
-    "shift": process_float_tag,
-    "hr_shift": process_float_tag,
     "clip_skip": process_int_tag,
 }
 
