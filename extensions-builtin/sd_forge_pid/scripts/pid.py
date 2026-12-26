@@ -13,6 +13,7 @@ from modules.processing import (
     StableDiffusionProcessing,
     StableDiffusionProcessingImg2Img,
     apply_color_correction,
+    create_infotext,
     decode_latent_batch,
     logger,
     process_images,
@@ -25,8 +26,6 @@ from modules_forge.main_entry import module_list
 
 
 class PiDForForge(scripts.Script):
-    results: list[tuple[Image.Image], str] = []
-
     def __init__(self):
         self.models: list[str] = [m for m in checkpoint_tiles(use_short=True) if "pid" in m.lower()]
 
@@ -46,19 +45,23 @@ class PiDForForge(scripts.Script):
                 ckpt = gr.Dropdown(value=next(iter(self.models), None), choices=self.models, label="PiD")
                 vae = gr.Dropdown(value=next(iter(vaes), None), choices=vaes, label="VAE")
                 tec = gr.Dropdown(value=next(iter(modules), None), choices=modules, label="Gemma2 2B IT ELM")
+            degrade_sigma = gr.Slider(minimum=0.0, maximum=1.0, value=0.0, step=0.05, label="Degrade Sigma", info="(denoising strength)")
             with gr.Row():
-                degrade_sigma = gr.Slider(minimum=0.0, maximum=1.0, value=0.0, step=0.05, label="Degrade Sigma", info="(denoising strength)")
                 cc = gr.Checkbox(True, label="Color Correction", info="(fix discoloration issue)")
+                save_original = gr.Checkbox(True, label="Save Original Image", info="(before PiD)")
+                override_params = gr.Checkbox(False, label="Override Sampling Parameters", info="(show PiD parameters in infotext)")
 
         self.infotext_fields = [
-            (prompt, "pid_prompt"),
+            (enable, lambda d: "pid_ckpt" in d),
+            (prompt, lambda d: d.get("pid_prompt", "")),
             (ckpt, "pid_ckpt"),
             (vae, "pid_vae"),
             (tec, "pid_tec"),
             (degrade_sigma, "degrade_sigma"),
+            (cc, lambda d: d.get("pid_color_correction", True) in (True, "True", "true")),
         ]
 
-        return [enable, prompt, ckpt, vae, tec, degrade_sigma, cc]
+        return [enable, prompt, ckpt, vae, tec, degrade_sigma, cc, save_original, override_params]
 
     @torch.inference_mode()
     def post_sample(
@@ -72,6 +75,8 @@ class PiDForForge(scripts.Script):
         tec: str,
         degrade_sigma: float,
         cc: bool,
+        save_original: bool,
+        override_params: bool,
     ):
         if not enable:
             return
@@ -90,10 +95,28 @@ class PiDForForge(scripts.Script):
                 "pid_vae": vae,
                 "pid_tec": tec,
                 "degrade_sigma": degrade_sigma,
+                "pid_color_correction": cc,
             }
         )
 
+        if not extra_generation_params["pid_prompt"]:
+            extra_generation_params.pop("pid_prompt")
+
         batch_size: int = ps.samples.size(0)
+        start: int = p.iteration * p.batch_size
+
+        if p.iteration == 0:
+            p.pid_extras = []
+        p.pid_replacements = {}
+
+        if override_params:
+            original_infos = [None] * batch_size
+        else:
+            prompts = getattr(p, "_all_prompts_c", p.all_prompts)
+            negatives = getattr(p, "_all_negative_prompts_c", p.all_negative_prompts)
+            with patch.object(p, "extra_generation_params", extra_generation_params):
+                original_infos = [create_infotext(p, prompts, p.all_seeds, p.all_subseeds, index=start + b, all_negative_prompts=negatives) for b in range(batch_size)]
+
         state.job_count += batch_size
 
         _samples = ps.samples.detach().clone()
@@ -101,7 +124,7 @@ class PiDForForge(scripts.Script):
         if cc:
             _samples_ddim = torch.stack(ps.samples).float().detach().clone().squeeze(1).add(1.0).div(2.0).cpu().numpy()
 
-        for b in range(batch_size):
+        for b, original_info in enumerate(original_infos):
             if state.interrupted or state.skipped:
                 continue
 
@@ -115,18 +138,20 @@ class PiDForForge(scripts.Script):
                 cc_target = cv2.cvtColor(_sample, cv2.COLOR_RGB2LAB)
 
             with patch.dict(opts.data, {"multiple_tqdm": False}, clear=False):
-                self._sample_inner(p, b, latent, degrade_sigma, prompt, override_settings, extra_generation_params, cc_target)
+                self._sample_inner(p, start + b, latent, degrade_sigma, prompt, override_settings, extra_generation_params, cc_target, save_original, original_info)
 
     @staticmethod
     def _sample_inner(
         p: StableDiffusionProcessing,
-        b: int,
+        index: int,
         latent: torch.Tensor,
         degrade_sigma: float,
         prompt: str,
         override_settings: dict,
         extra_generation_params: dict,
         cc_target: np.ndarray,
+        save_original: bool,
+        original_info: str,
     ):
         i2i = StableDiffusionProcessingImg2Img(
             init_images=None,
@@ -142,11 +167,11 @@ class PiDForForge(scripts.Script):
             initial_noise_multiplier=1.0,
             outpath_samples=p.outpath_samples,
             outpath_grids=p.outpath_grids,
-            prompt=prompt or p.all_prompts[b],
+            prompt=prompt or p.all_prompts[index],
             negative_prompt="",
             styles=None,
-            seed=p.all_seeds[b],
-            subseed=p.all_subseeds[b],
+            seed=p.all_seeds[index],
+            subseed=p.all_subseeds[index],
             subseed_strength=p.subseed_strength,
             seed_resize_from_h=p.seed_resize_from_h,
             seed_resize_from_w=p.seed_resize_from_w,
@@ -161,10 +186,10 @@ class PiDForForge(scripts.Script):
             height=p.height * 4,
             restore_faces=False,
             tiling=False,
-            extra_generation_params=extra_generation_params,
+            extra_generation_params=extra_generation_params.copy(),
             do_not_save_samples=True,
             do_not_save_grid=True,
-            override_settings=override_settings,
+            override_settings=override_settings.copy(),
         )
 
         i2i.cached_c = [None, None, None]
@@ -176,12 +201,18 @@ class PiDForForge(scripts.Script):
             if (processed := process_images(i2i)) is not None:
                 assert len(processed.images) == 1
                 image: Image.Image = processed.images[0]
-                info: str = processed.infotexts[0]
+                info = original_info or processed.infotexts[0]
 
                 if cc_target is not None:
                     image = apply_color_correction(cc_target, image)
 
-                PiDForForge.results.append((image, info))
+                if not save_original:
+                    p.pid_replacements[index] = (image, info)
+                    return
+
+                if opts.enable_pnginfo:
+                    image.info["parameters"] = info
+                p.pid_extras.append((image, info))
                 images.save_image(
                     image,
                     i2i.outpath_samples,
@@ -198,8 +229,13 @@ class PiDForForge(scripts.Script):
         finally:
             i2i.close()
 
+    def postprocess_image_after_composite(self, p, pp: scripts.PostprocessImageArgs, *args):
+        if result := getattr(p, "pid_replacements", {}).pop(pp.index, None):
+            pp.image, pp.infotext = result
+            pp.suffix = "-pid"
+
     def postprocess(self, p, processed: Processed, *args):
-        for image, info in self.results:
-            processed.extra_images.append(image)
-            processed.infotexts.append(info)
-        self.results.clear()
+        if extras := vars(p).pop("pid_extras", None):
+            processed.extra_images[:0] = [image for image, _ in extras]
+            first = len(processed.images)
+            processed.infotexts[first:first] = [info for _, info in extras]

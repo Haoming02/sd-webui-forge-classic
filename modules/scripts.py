@@ -36,6 +36,8 @@ class PostprocessImageArgs:
     def __init__(self, image, index):
         self.image = image
         self.index = index
+        self.infotext = None
+        self.suffix = ""
 
 
 class PostProcessMaskOverlayArgs:
@@ -284,6 +286,7 @@ class Script:
         Called for every image after it has been generated.
         Same as postprocess_image but after inpaint_full_res composite
         So that it operates on the full image instead of the inpaint_full_res crop region.
+        A replacement image can supply its own pp.infotext and filename pp.suffix.
         """
 
         pass
