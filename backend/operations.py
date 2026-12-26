@@ -292,6 +292,8 @@ class ForgeOperations:
 
         def _conv_forward(self, input, weight, bias, autopad=None, *args, **kwargs):
             if autopad == "causal_zero":
+                if input.ndim == 5 and input.shape[2] == 1 and self.padding[0] == 0 and self.padding_mode == "zeros":
+                    return torch.nn.functional.conv2d(input.squeeze(2), weight[:, :, -1], bias, self.stride[1:], self.padding[1:], self.dilation[1:], self.groups).unsqueeze(2)
                 weight = weight[:, :, -input.shape[2] :, :, :]
             if memory_management.NVIDIA_CONV3D_WORKAROUND and weight.dtype in (torch.float16, torch.bfloat16):
                 out = torch.cudnn_convolution(input, weight, self.padding, self.stride, self.dilation, self.groups, benchmark=False, deterministic=False, allow_tf32=True)
@@ -383,6 +385,7 @@ class ForgeOperations:
             kwargs["device"] = current_device
             super().__init__(*args, **kwargs)
             self.parameters_manual_cast = current_manual_cast_enabled
+            self.out_dtype = None
             self.bias = None
 
         def reset_parameters(self):
@@ -391,9 +394,9 @@ class ForgeOperations:
 
         def forward(self, x):
             if self.parameters_manual_cast:
-                weight, bias, signal = weights_manual_cast(self, x, skip_weight_dtype=True, skip_bias_dtype=True)
+                weight, bias, signal = weights_manual_cast(self, device=x.device, dtype=self.out_dtype, skip_weight_dtype=self.out_dtype is None or not self.weight_function, skip_bias_dtype=True)
                 with main_stream_worker(weight, bias, signal):
-                    return torch.nn.functional.embedding(x, weight, self.padding_idx, self.max_norm, self.norm_type, self.scale_grad_by_freq, self.sparse)
+                    return torch.nn.functional.embedding(x, weight, self.padding_idx, self.max_norm, self.norm_type, self.scale_grad_by_freq, self.sparse).to(dtype=self.out_dtype)
             else:
                 return super().forward(x)
 

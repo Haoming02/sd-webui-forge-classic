@@ -140,6 +140,29 @@ def get_torch_device() -> torch.device:
             return torch.device(torch.cuda.current_device())
 
 
+def get_all_torch_devices(exclude_current=False) -> list[torch.device]:
+    devices = []
+
+    if cpu_state is CPUState.GPU:
+        if is_nvidia() or is_amd():
+            for i in range(torch.cuda.device_count()):
+                devices.append(torch.device("cuda", i))
+        elif is_intel_xpu():
+            for i in range(torch.xpu.device_count()):
+                devices.append(torch.device("xpu", i))
+        else:
+            devices.append(get_torch_device())
+    else:
+        devices.append(get_torch_device())
+
+    if exclude_current:
+        current = get_torch_device()
+        if current in devices:
+            devices.remove(current)
+
+    return devices
+
+
 def get_total_memory(dev: torch.device = None, torch_total_too: bool = False):
     dev = dev or get_torch_device()
 
@@ -311,7 +334,7 @@ if is_amd():
         logger.info("ROCm Version: {}".format(rocm_version))
         if aotriton_supported():
             if torch_version_numeric >= (2, 7):
-                if any((a in arch) for a in ["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1150", "gfx1151", "gfx1170"]):
+                if any((a in arch) for a in ["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1170", "gfx1171"]):
                     ENABLE_PYTORCH_ATTENTION = True
             if rocm_version >= (7, 0):
                 if any((a in arch) for a in ["gfx1200", "gfx1201"]):
@@ -1407,7 +1430,8 @@ def unload_model(model: "ModelPatcher") -> bool:
 
 
 def unload_all_models():
-    free_memory(1e30, get_torch_device())
+    for device in get_all_torch_devices():
+        free_memory(1e30, device)
 
 
 # region Streams
