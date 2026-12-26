@@ -60,6 +60,22 @@ prompt_tags = {
     "tiling": process_boolean_tag,
     "do_not_save_samples": process_boolean_tag,
     "do_not_save_grid": process_boolean_tag,
+    "scheduler": process_string_tag,
+    "denoising_strength": process_float_tag,
+    "enable_hr": process_boolean_tag,
+    "hr_sampler_name": process_string_tag,
+    "hr_scheduler": process_string_tag,
+    "hr_second_pass_steps": process_int_tag,
+    "hr_cfg": process_float_tag,
+    "hr_scale": process_float_tag,
+    "hr_upscaler": process_string_tag,
+    "hr_resize_x": process_int_tag,
+    "hr_resize_y": process_int_tag,
+    "hr_prompt": process_string_tag,
+    "hr_negative_prompt": process_string_tag,
+    "shift": process_float_tag,
+    "hr_shift": process_float_tag,
+    "clip_skip": process_int_tag,
 }
 
 
@@ -76,7 +92,7 @@ def cmdargs(line):
 
         tag = arg[2:]
 
-        if tag == "prompt" or tag == "negative_prompt":
+        if tag in ("prompt", "negative_prompt", "hr_prompt", "hr_negative_prompt"):
             pos += 1
             prompt = args[pos]
             pos += 1
@@ -91,8 +107,8 @@ def cmdargs(line):
         assert func, f"unknown commandline option: {arg}"
 
         val = args[pos + 1]
-        if tag == "sampler_name":
-            val = sd_samplers.samplers_map.get(val.lower(), None)
+        if tag in ("sampler_name", "hr_sampler_name"):
+            val = sd_samplers.samplers_map.get(val.lower(), val)
 
         res[tag] = func(val)
 
@@ -170,8 +186,17 @@ class PromptsFromTexts(scripts.Script):
             for k, v in args.items():
                 if k == "sd_model":
                     copy_p.override_settings["sd_model_checkpoint"] = v
+                elif k == "clip_skip":
+                    copy_p.override_settings["CLIP_stop_at_last_layers"] = v
+                elif k == "shift":
+                    copy_p.distilled_cfg_scale = v
+                elif k == "hr_shift":
+                    copy_p.hr_distilled_cfg = v
+                    copy_p.enable_hr = True
                 else:
                     setattr(copy_p, k, v)
+                    if k.startswith("hr_") and "enable_hr" not in args:
+                        copy_p.enable_hr = True
 
             if args.get("prompt") and p.prompt:
                 if prompt_position == "start":
