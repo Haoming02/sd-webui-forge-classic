@@ -88,6 +88,9 @@ def wipe_lowvram_weight(m: "ForgeWeights"):
         m.bias_function = []
 
 
+WeightBackup = collections.namedtuple("WeightBackup", ["weight", "inplace_update"])
+
+
 class LowVramPatch:
     def __init__(self, key, patches):
         self.key = key
@@ -451,7 +454,7 @@ class ModelPatcher:
         inplace_update = self.weight_inplace_update or inplace_update
 
         if key not in self.backup and not return_weight:
-            self.backup[key] = collections.namedtuple("Dimension", ["weight", "inplace_update"])(weight.to(device=self.offload_device, copy=inplace_update), inplace_update)
+            self.backup[key] = WeightBackup(weight.to(device=self.offload_device, copy=inplace_update), inplace_update)
 
         temp_dtype = memory_management.lora_compute_dtype(device_to) if key in self.patches else None
         if device_to is not None:
@@ -592,6 +595,10 @@ class ModelPatcher:
             if bias_key in self.weight_wrapper_patches:
                 m.bias_function.extend(self.weight_wrapper_patches[bias_key])
 
+        offload_to_cpu = memory_management.is_device_cpu(self.offload_device) and device_to is not None and not memory_management.is_device_cpu(device_to)
+        keep_weights = lowvram_counter > 0 and not utils.DISABLE_MMAP and offload_to_cpu
+        weight_uses = None
+
         load_completely.sort(reverse=True)
         for x in load_completely:
             n = x[1]
@@ -601,10 +608,19 @@ class ModelPatcher:
                 if m.forge_patched_weights == True:
                     continue
 
-            for param in params.keys():
+            for param, weight in params.items():
                 key = key_param_name_to_key(n, param)
                 self.unpin_weight(key)
                 self.patch_weight_to_device(key, device_to=device_to)
+                if keep_weights and hasattr(m, "parameters_manual_cast") and key not in self.backup:
+                    data = weight._qdata if isinstance(weight, QuantizedTensor) else weight
+                    if not getattr(data.untyped_storage(), "_forge_mmap", False):
+                        continue
+
+                    if weight_uses is None:
+                        weight_uses = collections.Counter(id(p) for _, p in self.model.named_parameters(remove_duplicate=False))
+                    if weight_uses[id(weight)] == 1:
+                        self.backup[key] = WeightBackup(weight.detach(), False)
 
             memory_management.synchronize()
 
