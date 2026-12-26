@@ -1,4 +1,5 @@
 import csv
+import gc
 import logging
 import os.path
 import random
@@ -831,6 +832,7 @@ class Script(scripts.Script):
             pc.extra_result_images = []
             pc.latents_after_sampling = []
             pc.pixels_after_sampling = []
+            pc.extra_network_data = None
             pc.styles = pc.styles[:]
             pc.override_settings = p.override_settings.copy()
             pc.is_xyz_pass = True
@@ -857,29 +859,31 @@ class Script(scripts.Script):
             if res is None:
                 # Leave the exception handler first so its traceback no longer holds tensors.
                 try:
-                    if not pc.disable_extra_networks and pc.extra_network_data:
+                    if not pc.disable_extra_networks and pc.extra_network_data is not None:
                         extra_networks.deactivate(pc, pc.extra_network_data)
                 except Exception as e:
                     errors.display(e, "deactivating extra networks after failed xyz cell")
 
                 try:
                     pc.close()
-                    pc.clear_prompt_cache()
-                    pc.rng = None
-                    pc.latents_after_sampling.clear()
                 except Exception as e:
                     errors.display(e, "closing failed xyz cell")
 
+                del pc
+                shared.state.current_latent = None
+
                 try:
+                    p.clear_prompt_cache()
+                    gc.collect()
                     devices.torch_gc()
                 except Exception as e:
                     errors.display(e, "releasing memory after failed xyz cell")
 
-                res = Processed(p, [], p.seed, "")
+                return Processed(p, [], p.seed, "")
 
             # Sets subgrid infotexts
             subgrid_index = 1 + iz
-            if grid_infotext[subgrid_index] is None and ix == 0 and iy == 0:
+            if grid_infotext[subgrid_index] is None:
                 pc.extra_generation_params = copy(pc.extra_generation_params)
                 pc.extra_generation_params["Script"] = self.title()
 
@@ -898,7 +902,7 @@ class Script(scripts.Script):
                 grid_infotext[subgrid_index] = processing.create_infotext(pc, pc.all_prompts, pc.all_seeds, pc.all_subseeds)
 
             # Sets main grid infotext
-            if grid_infotext[0] is None and ix == 0 and iy == 0 and iz == 0:
+            if grid_infotext[0] is None:
                 pc.extra_generation_params = copy(pc.extra_generation_params)
 
                 if z_opt.label != "Nothing":
