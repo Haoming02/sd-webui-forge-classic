@@ -311,7 +311,7 @@ if is_amd():
         logger.info("ROCm Version: {}".format(rocm_version))
         if aotriton_supported():
             if torch_version_numeric >= (2, 7):
-                if any((a in arch) for a in ["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1150", "gfx1151", "gfx1170"]):
+                if any((a in arch) for a in ["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1170", "gfx1171"]):
                     ENABLE_PYTORCH_ATTENTION = True
             if rocm_version >= (7, 0):
                 if any((a in arch) for a in ["gfx1200", "gfx1201"]):
