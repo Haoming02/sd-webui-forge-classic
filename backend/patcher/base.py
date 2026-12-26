@@ -477,13 +477,6 @@ class ModelPatcher:
         else:
             return set_func(out_weight, inplace_update=inplace_update, seed=string_to_seed(key), return_weight=return_weight)
 
-    def keep_cpu_weight(self, key, param):
-        if key in self.backup or not memory_management.is_device_cpu(param.device):
-            return
-        if getattr(param, "gguf_cls", None) is not None:  # GGUF
-            return
-        self.backup[key] = WeightBackup(param.data, False)
-
     def pin_weight_to_device(self, key):
         weight, _, _ = get_key_weight(self.model, key)
         if memory_management.pin_memory(weight):
@@ -602,8 +595,9 @@ class ModelPatcher:
             if bias_key in self.weight_wrapper_patches:
                 m.bias_function.extend(self.weight_wrapper_patches[bias_key])
 
-        keep_weights = lowvram_counter > 0 and not utils.DISABLE_MMAP and not memory_management.is_device_cpu(device_to)
-        weight_uses = collections.Counter(id(p) for _, p in self.model.named_parameters(remove_duplicate=False))
+        offload_to_cpu = memory_management.is_device_cpu(self.offload_device) and device_to is not None and not memory_management.is_device_cpu(device_to)
+        keep_weights = lowvram_counter > 0 and not utils.DISABLE_MMAP and offload_to_cpu
+        weight_uses = None
 
         load_completely.sort(reverse=True)
         for x in load_completely:
@@ -614,13 +608,19 @@ class ModelPatcher:
                 if m.forge_patched_weights == True:
                     continue
 
-            for param in params.keys():
+            for param, weight in params.items():
                 key = key_param_name_to_key(n, param)
                 self.unpin_weight(key)
                 self.patch_weight_to_device(key, device_to=device_to)
-                # skip Nunchaku layers and shared weights
-                if keep_weights and hasattr(m, "parameters_manual_cast") and weight_uses[id(params[param])] == 1:
-                    self.keep_cpu_weight(key, params[param])
+                if keep_weights and hasattr(m, "parameters_manual_cast") and key not in self.backup:
+                    data = weight._qdata if isinstance(weight, QuantizedTensor) else weight
+                    if not getattr(data.untyped_storage(), "_forge_mmap", False):
+                        continue
+
+                    if weight_uses is None:
+                        weight_uses = collections.Counter(id(p) for _, p in self.model.named_parameters(remove_duplicate=False))
+                    if weight_uses[id(weight)] == 1:
+                        self.backup[key] = WeightBackup(weight.detach(), False)
 
             memory_management.synchronize()
 

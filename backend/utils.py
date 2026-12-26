@@ -72,6 +72,8 @@ def load_torch_file(ckpt: str, *, safe_load=True, device=None, return_metadata=F
                     tensor = f.get_tensor(k)
                     if DISABLE_MMAP:
                         tensor = tensor.to(device=device, copy=True)
+                    elif tensor.is_cpu:
+                        tensor.untyped_storage()._forge_mmap = True
                     sd[k] = tensor
                 if return_metadata:
                     metadata = f.metadata()
@@ -115,6 +117,11 @@ def load_torch_file(ckpt: str, *, safe_load=True, device=None, return_metadata=F
                     sd = pl_sd
             else:
                 sd = pl_sd
+
+        if MMAP_TORCH_FILES:
+            for tensor in sd.values():
+                if isinstance(tensor, torch.Tensor) and tensor.is_cpu and tensor.layout == torch.strided:
+                    tensor.untyped_storage()._forge_mmap = True
 
     return (sd, metadata) if return_metadata else sd
 
