@@ -168,7 +168,10 @@ class State:
         import modules.sd_samplers
 
         try:
-            _video: bool = self.current_latent.ndim == 5 and self.current_latent.size(2) > 1
+            latent = self.current_latent
+            if shared.sd_model.is_audio_video:
+                latent, _ = shared.sd_model.unpack_video(latent)
+            _video: bool = latent.ndim == 5 and latent.size(2) > 1
 
             vae_context = nullcontext()
             if self.vae_stream is not None:
@@ -177,7 +180,7 @@ class State:
 
             with vae_context:
                 if _video:
-                    self.assign_current_image(modules.sd_samplers.sample_to_video(self.current_latent))
+                    self.assign_current_image(modules.sd_samplers.sample_to_video(latent, approximation=2 if shared.sd_model.is_audio_video else None))
                 elif shared.opts.show_progress_grid:
                     self.assign_current_image(modules.sd_samplers.samples_to_image_grid(self.current_latent))
                 else:

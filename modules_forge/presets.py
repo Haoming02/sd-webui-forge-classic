@@ -29,6 +29,7 @@ class PresetArch(Enum):
     krea = 12  # Krea2
     qwen21 = 13  # Qwen-Image-2.1
     moss = 14  # MOSS-Image
+    minimax = 15  # MiniMax-H3
 
     @staticmethod
     def choices() -> list[str]:
