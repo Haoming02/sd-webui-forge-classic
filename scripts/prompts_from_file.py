@@ -1,5 +1,9 @@
 import copy
 import shlex
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from modules.processing import StableDiffusionProcessing
 
 import gradio as gr
 
@@ -122,7 +126,7 @@ class PromptsFromTexts(scripts.Script):
 
         return [checkbox_iterate, checkbox_iterate_batch, prompt_position, prompt_txt]
 
-    def run(self, p, checkbox_iterate: bool, checkbox_iterate_batch: bool, prompt_position: str, prompt_txt: str):
+    def run(self, p: "StableDiffusionProcessing", checkbox_iterate: bool, checkbox_iterate_batch: bool, prompt_position: str, prompt_txt: str):
         lines = [x for x in (x.strip() for x in prompt_txt.splitlines()) if x]
 
         p.do_not_save_grid = True
@@ -159,10 +163,10 @@ class PromptsFromTexts(scripts.Script):
         for args in jobs:
             state.job = f"{state.job_no + 1} out of {state.job_count}"
 
-            copy_p = copy.copy(p)
-            # processing changes both, and one line must not affect the next
+            copy_p: "StableDiffusionProcessing" = copy.copy(p)
             copy_p.override_settings = p.override_settings.copy()
             copy_p.extra_generation_params = p.extra_generation_params.copy()
+
             for k, v in args.items():
                 if k == "sd_model":
                     copy_p.override_settings["sd_model_checkpoint"] = v
