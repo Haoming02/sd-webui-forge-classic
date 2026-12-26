@@ -1,5 +1,6 @@
 import copy
 import shlex
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -8,7 +9,7 @@ if TYPE_CHECKING:
 import gradio as gr
 
 import modules.scripts as scripts
-from modules import errors, sd_models, sd_samplers, sd_schedulers
+from modules import conditioning_batch, errors, sd_models, sd_samplers, sd_schedulers
 from modules.processing import (
     Processed,
     StableDiffusionProcessingTxt2Img,
@@ -200,15 +201,7 @@ class PromptsFromTexts(scripts.Script):
             state.processing_has_refined_job_count = True
             total_tqdm.updateTotal(total_steps)
 
-        images = []
-        all_prompts = []
-        all_negative_prompts = []
-        all_seeds = []
-        all_subseeds = []
-        infotexts = []
-        for args in jobs:
-            state.job = f"{state.job_no + 1} out of {state.job_count}"
-
+        def prepare_job(args):
             copy_p: "StableDiffusionProcessing" = copy.copy(p)
             copy_p.override_settings = p.override_settings.copy()
             copy_p.extra_generation_params = p.extra_generation_params.copy()
@@ -233,7 +226,25 @@ class PromptsFromTexts(scripts.Script):
                 else:
                     copy_p.negative_prompt = f'{p.negative_prompt} {args.get("negative_prompt")}'
 
-            proc = process_images(copy_p)
+            return copy_p
+
+        def grouped_jobs():
+            size = conditioning_batch.group_size(p)
+            for (hires, _, _), compatible in groupby(jobs, key=lambda args: (args.get("enable_hr"), args.get("sd_model"), args.get("clip_skip"))):
+                yield from conditioning_batch.grouped_jobs(compatible, 1 if hires else size, prepare_job)
+
+        images = []
+        all_prompts = []
+        all_negative_prompts = []
+        all_seeds = []
+        all_subseeds = []
+        infotexts = []
+        for args, group in grouped_jobs():
+            if state.interrupted or state.stopping_generation:
+                break
+
+            state.job = f"{state.job_no + 1} out of {state.job_count}"
+            proc = process_images(prepare_job(args), conditioning_group=group)
             images += proc.images
 
             if checkbox_iterate:

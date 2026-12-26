@@ -7,7 +7,7 @@ import re
 from collections import namedtuple
 from copy import copy
 from io import StringIO
-from itertools import batched, chain, permutations, product
+from itertools import chain, permutations, product
 from math import sqrt
 from typing import TypeVar
 
@@ -445,12 +445,8 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
             yield xs[ix], ys[iy], zs[iz], ix, iy, iz
 
     size = conditioning_batch.group_size(p) if prepare_cell else 1
-    for entries in batched(cells(), size):
-        group = None
-        if len(entries) > 1:
-            group = conditioning_batch.ConditioningBatch((prepare_cell(*entry), 0) for entry in entries[1:])
-        for entry in entries:
-            process_cell(entry, group)
+    for entry, group in conditioning_batch.grouped_jobs(cells(), size, lambda entry: prepare_cell(*entry)):
+        process_cell(entry, group)
 
     if not processed_result:
         # Should never happen
@@ -843,16 +839,11 @@ class Script(scripts.Script):
                 return Processed(p, [], p.seed, "")
 
             pc = prepare_cell(x, y, z, ix, iy, iz)
-            if group is not None:
-                pc._xyz_conditioning_batch = group
             try:
-                res = process_images(pc)
+                res = process_images(pc, conditioning_group=group)
             except Exception as e:
                 errors.display(e, "generating image for xyz plot")
                 res = None
-            finally:
-                if group is not None:
-                    del pc._xyz_conditioning_batch
 
             if res is None:
                 if group is not None:

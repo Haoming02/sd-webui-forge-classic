@@ -795,8 +795,8 @@ def manage_model_and_prompt_cache(p: StableDiffusionProcessing):
 _overridden_modules: Optional[list[str]] = None
 
 
-def process_images(p: StableDiffusionProcessing) -> Processed:
-    """applies settings overrides (if any) before processing images, then restores settings as applicable."""
+def process_images(p: StableDiffusionProcessing, *, conditioning_group: Optional[conditioning_batch.ConditioningBatch] = None) -> Processed:
+    """applies settings overrides (if any) before processing images, then restores settings as applicable"""
     if p.scripts is not None:
         p.scripts.before_process(p)
 
@@ -833,7 +833,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
 
         with profiling.Profiler():
-            res = process_images_inner(p)
+            res = process_images_inner(p, conditioning_group)
 
     finally:
         # restore original options
@@ -846,7 +846,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     return res
 
 
-def process_images_inner(p: StableDiffusionProcessing) -> Processed:
+def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optional[conditioning_batch.ConditioningBatch] = None) -> Processed:
     """this is the main loop that both txt2img and img2img use; it calls func_init once inside all the scopes and func_sample once per batch"""
 
     _times = 1
@@ -928,7 +928,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             state.job_count = p.n_iter
 
         group_size = conditioning_batch.group_size(p)
-        group = getattr(p, "_xyz_conditioning_batch", None) if group_size > 1 else None
+        group = conditioning_group if group_size > 1 else None
 
         for n in range(p.n_iter):
             p.iteration = n
@@ -973,7 +973,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
 
-            if group_size > 1 and p.n_iter > 1 and n % group_size == 0:
+            if conditioning_group is None and group_size > 1 and p.n_iter > 1 and n % group_size == 0:
                 upcoming = range(n + 1, min(n + group_size, p.n_iter))
                 group = conditioning_batch.ConditioningBatch((p, i) for i in upcoming) if upcoming else None
 

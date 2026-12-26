@@ -2,6 +2,7 @@
 
 import logging
 from copy import copy
+from itertools import batched
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -23,7 +24,19 @@ def group_size(p: "StableDiffusionProcessing") -> int:
     if not isinstance(p, StableDiffusionProcessingTxt2Img) or p.enable_hr or p.is_hr_pass or p.refiner_checkpoint not in (None, "None", "none", ""):
         return 1
 
-    return min(32, max(1, int(shared.opts.deferred_sampling_group_size)))
+    # Scripts group jobs before process_images applies per-request overrides
+    size = p.override_settings.get("deferred_sampling_group_size", shared.opts.deferred_sampling_group_size)
+    return min(32, max(1, int(size)))
+
+
+def grouped_jobs(jobs, size, prepare):
+    """Preview the first batch of each upcoming job without running its scripts"""
+    for chunk in batched(jobs, size):
+        group = None
+        if len(chunk) > 1:
+            group = ConditioningBatch((prepare(job), 0) for job in chunk[1:])
+        for job in chunk:
+            yield job, group
 
 
 class _CacheFull(Exception):
