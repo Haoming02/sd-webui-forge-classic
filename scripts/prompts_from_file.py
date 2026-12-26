@@ -9,7 +9,14 @@ if TYPE_CHECKING:
 import gradio as gr
 
 import modules.scripts as scripts
-from modules import conditioning_batch, errors, sd_models, sd_samplers, sd_schedulers
+from modules import (
+    conditioning_batch,
+    errors,
+    sd_models,
+    sd_samplers,
+    sd_schedulers,
+    sd_vae,
+)
 from modules.processing import (
     Processed,
     StableDiffusionProcessingTxt2Img,
@@ -23,6 +30,10 @@ def process_model_tag(tag):
     info = sd_models.get_closet_checkpoint_match(tag)
     assert info is not None, f"Unknown checkpoint: {tag}"
     return info.name
+
+
+def process_vae_tag(tag):
+    return sd_vae.vae_dict.get(tag, tag)
 
 
 def process_string_tag(tag):
@@ -43,6 +54,7 @@ def process_boolean_tag(tag):
 
 prompt_tags = {
     "sd_model": process_model_tag,
+    "sd_vae": process_vae_tag,
     "outpath_samples": process_string_tag,
     "outpath_grids": process_string_tag,
     "prompt_for_display": process_string_tag,
@@ -82,6 +94,7 @@ prompt_tags = {
     "hr_prompt": process_string_tag,
     "hr_negative_prompt": process_string_tag,
     "clip_skip": process_int_tag,
+    "filename_pattern": process_string_tag,
 }
 
 
@@ -211,6 +224,10 @@ class PromptsFromTexts(scripts.Script):
                     copy_p.override_settings["sd_model_checkpoint"] = v
                 elif k == "clip_skip":
                     copy_p.override_settings["CLIP_stop_at_last_layers"] = v
+                elif k == "sd_vae":
+                    copy_p.override_settings["sd_vae"] = v
+                elif k == "filename_pattern":
+                    copy_p.override_settings["samples_filename_pattern"] = v
                 else:
                     setattr(copy_p, k, v)
 
