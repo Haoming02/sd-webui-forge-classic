@@ -211,14 +211,6 @@ class SDClipModel(torch.nn.Module, ClipTokenWeightEncoder):
         return torch.cat(embeds_out), torch.tensor(attention_masks, device=device, dtype=torch.long), num_tokens, embeds_info
 
     def forward(self, tokens):
-        device = self.transformer.get_input_embeddings().weight.device
-
-        embeds, attention_mask, num_tokens, embeds_info = self.process_tokens(tokens, device)
-
-        attention_mask_model = None
-        if self.enable_attention_masks:
-            attention_mask_model = attention_mask
-
         if isinstance(self.layer, list):
             intermediate_output = self.layer
         elif self.layer == "all":
@@ -226,7 +218,12 @@ class SDClipModel(torch.nn.Module, ClipTokenWeightEncoder):
         else:
             intermediate_output = self.layer_idx
 
-        outputs = self.transformer(None, attention_mask_model, embeds=embeds, num_tokens=num_tokens, intermediate_output=intermediate_output, final_layer_norm_intermediate=self.layer_norm_hidden_state, dtype=torch.float32, embeds_info=embeds_info)
+        # Image embeddings and the transformer can both use DLPack kernels on the encoder GPU.
+        weight = self.transformer.get_input_embeddings().weight
+        with torch.cuda.device_of(weight):
+            embeds, attention_mask, num_tokens, embeds_info = self.process_tokens(tokens, weight.device)
+            attention_mask_model = attention_mask if self.enable_attention_masks else None
+            outputs = self.transformer(None, attention_mask_model, embeds=embeds, num_tokens=num_tokens, intermediate_output=intermediate_output, final_layer_norm_intermediate=self.layer_norm_hidden_state, dtype=torch.float32, embeds_info=embeds_info)
 
         if self.layer == "last":
             z = outputs[0].float()
