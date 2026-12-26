@@ -19,14 +19,28 @@ setup_logger(logger)
 
 
 def group_size(p: "StableDiffusionProcessing") -> int:
-    from modules.processing import StableDiffusionProcessingTxt2Img
-
-    if not isinstance(p, StableDiffusionProcessingTxt2Img) or p.enable_hr or p.is_hr_pass or p.refiner_checkpoint not in (None, "None", "none", ""):
+    if getattr(p, "enable_hr", False) or p.is_hr_pass or p.refiner_checkpoint not in (None, "None", "none", ""):
         return 1
 
     # Scripts group jobs before process_images applies per-request overrides
     size = p.override_settings.get("deferred_sampling_group_size", shared.opts.deferred_sampling_group_size)
     return min(32, max(1, int(size)))
+
+
+def _uses_image_reference(p: "StableDiffusionProcessing") -> bool:
+    from modules.processing import StableDiffusionProcessingImg2Img
+
+    if not isinstance(p, StableDiffusionProcessingImg2Img) or not dynamic_args.can_reference():
+        return False
+
+    if dynamic_args.moss:
+        return shared.opts.moss_do_reference != "Disable"
+    for family in ("klein", "qwen21", "anima", "krea2"):
+        if getattr(dynamic_args, family):
+            return getattr(shared.opts, f"{family}_do_reference")
+
+    # Kontext, Qwen-Image-Edit, Wan I2V
+    return True
 
 
 def grouped_jobs(jobs, size, prepare):
@@ -87,7 +101,9 @@ class ConditioningBatch:
     def setup_conds(self, p: "StableDiffusionProcessing"):
         upcoming, self.upcoming = self.upcoming, None
         model = p.sd_model
-        if dynamic_args.wan or dynamic_args.is_referencing or dynamic_args.ref_latents or model.ref_latents or model.ini_latent is not None or p.enable_hr or p.refiner_checkpoint_info:
+
+        # Check after model reload and overrides, even if an earlier batch consumed the reference
+        if dynamic_args.wan or dynamic_args.is_referencing or dynamic_args.ref_latents or model.ref_latents or model.ini_latent is not None or _uses_image_reference(p) or getattr(p, "enable_hr", False) or p.refiner_checkpoint_info:
             return p.setup_conds()
 
         patcher = model.forge_objects.clip.patcher
@@ -128,6 +144,8 @@ class ConditioningBatch:
         try:
             for source, n in upcoming:
                 if not self.remaining or shared.state.interrupted or shared.state.stopping_generation or shared.state.skipped:
+                    break
+                if source.override_settings.get("sd_model_checkpoint") != p.override_settings.get("sd_model_checkpoint"):
                     break
                 future = copy(source)
                 if source is not p:

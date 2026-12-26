@@ -383,7 +383,7 @@ if shared.cmd_opts.adv_samplers:
 
 
 # Only preview built-in axes that change local fields without loading models or running extensions
-local_axis_functions = tuple(axis.apply for axis in axis_options if axis.label in {"Nothing", "Seed", "Steps", "Size", "CFG Scale", "Distilled CFG Scale", "Shift", "Rescale CFG", "Prompt S/R", "Prompt order", "Sampler", "Schedule type", "Styles"})
+local_axis_functions = tuple(axis.apply for axis in axis_options if axis.label in {"Nothing", "Seed", "Steps", "Size", "CFG Scale", "Distilled CFG Scale", "Shift", "Rescale CFG", "Prompt S/R", "Prompt order", "Sampler", "Schedule type", "Styles", "Denoising", "Initial noise multiplier"})
 
 
 # region Main

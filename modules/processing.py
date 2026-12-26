@@ -429,7 +429,7 @@ class StableDiffusionProcessing:
             opts.sdxl_crop_top,
             opts.emphasis,
             opts.moss_do_reference if args.dynamic_args.moss and self.sd_model.has_vision else None,
-            hash_tensor(self.init_latent) if isinstance(self, StableDiffusionProcessingImg2Img) else None,
+            hash_tensor(self.init_latent) if isinstance(self, StableDiffusionProcessingImg2Img) and not (self._conditioning_batch and self._conditioning_batch.preparing) else None,
         )
 
     def get_conds_with_caching(self, function: prompt_parser.get_learned_conditioning | prompt_parser.get_multicond_learned_conditioning, required_prompts, steps, caches, extra_network_data, hires_steps=None):
