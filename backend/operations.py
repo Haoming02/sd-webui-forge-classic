@@ -385,6 +385,7 @@ class ForgeOperations:
             kwargs["device"] = current_device
             super().__init__(*args, **kwargs)
             self.parameters_manual_cast = current_manual_cast_enabled
+            self.out_dtype = None
             self.bias = None
 
         def reset_parameters(self):
@@ -393,9 +394,9 @@ class ForgeOperations:
 
         def forward(self, x):
             if self.parameters_manual_cast:
-                weight, bias, signal = weights_manual_cast(self, x, skip_weight_dtype=True, skip_bias_dtype=True)
+                weight, bias, signal = weights_manual_cast(self, device=x.device, dtype=self.out_dtype, skip_weight_dtype=self.out_dtype is None or not self.weight_function, skip_bias_dtype=True)
                 with main_stream_worker(weight, bias, signal):
-                    return torch.nn.functional.embedding(x, weight, self.padding_idx, self.max_norm, self.norm_type, self.scale_grad_by_freq, self.sparse)
+                    return torch.nn.functional.embedding(x, weight, self.padding_idx, self.max_norm, self.norm_type, self.scale_grad_by_freq, self.sparse).to(dtype=self.out_dtype)
             else:
                 return super().forward(x)
 

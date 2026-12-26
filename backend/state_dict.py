@@ -3,21 +3,40 @@ import json
 import torch
 
 
-def load_state_dict(model: torch.nn.Module, sd: dict[str, torch.Tensor], ignore_errors: list[str] = [], log_name: str = None, ignore_start: str | list[str] = None):
+def load_state_dict(model: torch.nn.Module, sd: dict[str, torch.Tensor], ignore_errors: list[str] = [], log_name: str = None, ignore_start: str | list[str] = None, *, preserve_embedding_dtype: bool = True):
+    from backend.operations import ForgeOperations, ForgeOperationsGGUF
+
     gguf_targets = dict(model.named_parameters())
     gguf_targets.update(model.named_buffers())
     gguf_entries = [(name, tensor) for name, tensor in sd.items() if name in gguf_targets and getattr(tensor, "gguf_cls", None) is not None]
 
     if gguf_entries:
         from backend.loader_gguf import dequantize
-        from backend.operations import ForgeOperationsGGUF
 
         gguf_layers = (ForgeOperationsGGUF.Linear, ForgeOperationsGGUF.Conv2d, ForgeOperationsGGUF.Embedding)
         for name, tensor in gguf_entries:
             if not isinstance(model.get_submodule(name.rpartition(".")[0]), gguf_layers):
                 sd[name] = dequantize(tensor, dtype=gguf_targets[name].dtype)
 
+    del gguf_targets
+
     is_meta = any(p.is_meta for p in model.parameters())
+    for name, module in model.named_modules():
+        if not isinstance(module, ForgeOperations.Embedding) or not module.parameters_manual_cast:
+            continue
+
+        prefix = f"{name}." if name else ""
+        entry = sd.get(f"{prefix}weight")
+        if entry is None or entry.shape != module.weight.shape or f"{prefix}comfy_quant" in sd:
+            continue
+
+        out_dtype = module.out_dtype or module.weight.dtype
+        storage_dtype = entry.dtype if preserve_embedding_dtype and entry.dtype in (torch.float16, torch.bfloat16) else out_dtype
+        if storage_dtype != module.weight.dtype or module.out_dtype is not None:
+            device = entry.device if module.weight.is_meta else module.weight.device
+            module.weight = torch.nn.Parameter(entry.to(device=device, dtype=storage_dtype), requires_grad=module.weight.requires_grad)
+
+        module.out_dtype = out_dtype if storage_dtype != out_dtype else None
 
     if is_meta:
         for name, param in [*model.named_parameters(), *model.named_buffers()]:
