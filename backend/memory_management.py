@@ -140,6 +140,29 @@ def get_torch_device() -> torch.device:
             return torch.device(torch.cuda.current_device())
 
 
+def get_all_torch_devices(exclude_current=False) -> list[torch.device]:
+    devices = []
+
+    if cpu_state is CPUState.GPU:
+        if is_nvidia() or is_amd():
+            for i in range(torch.cuda.device_count()):
+                devices.append(torch.device("cuda", i))
+        elif is_intel_xpu():
+            for i in range(torch.xpu.device_count()):
+                devices.append(torch.device("xpu", i))
+        else:
+            devices.append(get_torch_device())
+    else:
+        devices.append(get_torch_device())
+
+    if exclude_current:
+        current = get_torch_device()
+        if current in devices:
+            devices.remove(current)
+
+    return devices
+
+
 def get_total_memory(dev: torch.device = None, torch_total_too: bool = False):
     dev = dev or get_torch_device()
 
@@ -1407,7 +1430,8 @@ def unload_model(model: "ModelPatcher") -> bool:
 
 
 def unload_all_models():
-    free_memory(1e30, get_torch_device())
+    for device in get_all_torch_devices():
+        free_memory(1e30, device)
 
 
 # region Streams
