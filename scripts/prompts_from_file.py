@@ -46,6 +46,7 @@ def process_boolean_tag(tag):
 
 prompt_tags = {
     "sd_model": process_model_tag,
+    "sd_vae": process_vae_tag,
     "outpath_samples": process_string_tag,
     "outpath_grids": process_string_tag,
     "prompt_for_display": process_string_tag,
@@ -85,8 +86,7 @@ prompt_tags = {
     "hr_prompt": process_string_tag,
     "hr_negative_prompt": process_string_tag,
     "clip_skip": process_int_tag,
-    "sd_vae": process_vae_tag,  # e.g. --sd_vae vae_name.safetensors
-    "filename_pattern": process_string_tag,  # e.g. --filename_pattern test_[seed]-[model_name] (replaces Settings pattern; quote if it contains spaces)
+    "filename_pattern": process_string_tag,
 }
 
 
