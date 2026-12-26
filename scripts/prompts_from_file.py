@@ -8,9 +8,14 @@ if TYPE_CHECKING:
 import gradio as gr
 
 import modules.scripts as scripts
-from modules import errors, sd_models, sd_samplers
-from modules.processing import Processed, fix_seed, process_images
-from modules.shared import state
+from modules import errors, sd_models, sd_samplers, sd_schedulers
+from modules.processing import (
+    Processed,
+    StableDiffusionProcessingTxt2Img,
+    fix_seed,
+    process_images,
+)
+from modules.shared import state, total_tqdm
 
 
 def process_model_tag(tag):
@@ -20,7 +25,7 @@ def process_model_tag(tag):
 
 
 def process_string_tag(tag):
-    return tag
+    return str(tag)
 
 
 def process_int_tag(tag):
@@ -32,7 +37,7 @@ def process_float_tag(tag):
 
 
 def process_boolean_tag(tag):
-    return True if (tag == "true") else False
+    return True if tag.lower() in ("1", "t", "true") else False
 
 
 prompt_tags = {
@@ -44,22 +49,38 @@ prompt_tags = {
     "negative_prompt": process_string_tag,
     "styles": process_string_tag,
     "seed": process_int_tag,
-    "subseed_strength": process_float_tag,
     "subseed": process_int_tag,
-    "seed_resize_from_h": process_int_tag,
+    "subseed_strength": process_float_tag,
     "seed_resize_from_w": process_int_tag,
+    "seed_resize_from_h": process_int_tag,
     "sampler_index": process_int_tag,
     "sampler_name": process_string_tag,
+    "scheduler": process_string_tag,
     "batch_size": process_int_tag,
     "n_iter": process_int_tag,
     "steps": process_int_tag,
     "cfg_scale": process_float_tag,
+    "shift": process_float_tag,
     "width": process_int_tag,
     "height": process_int_tag,
     "restore_faces": process_boolean_tag,
     "tiling": process_boolean_tag,
     "do_not_save_samples": process_boolean_tag,
     "do_not_save_grid": process_boolean_tag,
+    "denoising_strength": process_float_tag,
+    "enable_hr": process_boolean_tag,
+    "hr_sampler_name": process_string_tag,
+    "hr_scheduler": process_string_tag,
+    "hr_second_pass_steps": process_int_tag,
+    "hr_cfg": process_float_tag,
+    "hr_shift": process_float_tag,
+    "hr_scale": process_float_tag,
+    "hr_upscaler": process_string_tag,
+    "hr_resize_x": process_int_tag,
+    "hr_resize_y": process_int_tag,
+    "hr_prompt": process_string_tag,
+    "hr_negative_prompt": process_string_tag,
+    "clip_skip": process_int_tag,
 }
 
 
@@ -76,7 +97,7 @@ def cmdargs(line):
 
         tag = arg[2:]
 
-        if tag == "prompt" or tag == "negative_prompt":
+        if tag in ("prompt", "negative_prompt", "hr_prompt", "hr_negative_prompt"):
             pos += 1
             prompt = args[pos]
             pos += 1
@@ -90,11 +111,22 @@ def cmdargs(line):
         func = prompt_tags.get(tag, None)
         assert func, f"unknown commandline option: {arg}"
 
-        val = args[pos + 1]
-        if tag == "sampler_name":
-            val = sd_samplers.samplers_map.get(val.lower(), None)
+        val: str = args[pos + 1]
 
-        res[tag] = func(val)
+        if tag in ("sampler_name", "hr_sampler_name"):
+            if tag == "hr_sampler_name" and val == "Use same sampler":
+                val = None
+            else:
+                val = sd_samplers.samplers_map.get(val.lower(), val)
+        elif tag in ("scheduler", "hr_scheduler"):
+            if tag == "hr_scheduler" and val == "Use same scheduler":
+                val = None
+            else:
+                val = sd_schedulers.schedulers_map.get(val.lower(), val)
+                val = val.label if isinstance(val, sd_schedulers.Scheduler) else val
+
+        field = {"shift": "distilled_cfg_scale", "hr_shift": "hr_distilled_cfg"}.get(tag, tag)
+        res[field] = func(val)
 
         pos += 2
 
@@ -131,7 +163,8 @@ class PromptsFromTexts(scripts.Script):
 
         p.do_not_save_grid = True
 
-        job_count = 0
+        job_count = hires_jobs = total_steps = 0
+        txt2img = isinstance(p, StableDiffusionProcessingTxt2Img)
         jobs = []
 
         for line in lines:
@@ -144,7 +177,17 @@ class PromptsFromTexts(scripts.Script):
             else:
                 args = {"prompt": line}
 
-            job_count += args.get("n_iter", p.n_iter)
+            n_iter = args.get("n_iter", p.n_iter)
+            job_count += n_iter
+            if txt2img:
+                args.setdefault("enable_hr", p.enable_hr or any(tag.startswith("hr_") for tag in args))
+                steps = args.get("steps", p.steps)
+                total_steps += steps * n_iter
+                if args["enable_hr"]:
+                    hires_jobs += n_iter
+                    total_steps += (args.get("hr_second_pass_steps", p.hr_second_pass_steps) or steps) * n_iter
+            else:
+                args = {tag: value for tag, value in args.items() if tag != "enable_hr" and not tag.startswith("hr_")}
 
             jobs.append(args)
 
@@ -152,7 +195,10 @@ class PromptsFromTexts(scripts.Script):
         if (checkbox_iterate or checkbox_iterate_batch) and p.seed == -1:
             fix_seed(p)
 
-        state.job_count = job_count
+        state.job_count = job_count + hires_jobs
+        if hires_jobs:
+            state.processing_has_refined_job_count = True
+            total_tqdm.updateTotal(total_steps)
 
         images = []
         all_prompts = []
@@ -170,6 +216,8 @@ class PromptsFromTexts(scripts.Script):
             for k, v in args.items():
                 if k == "sd_model":
                     copy_p.override_settings["sd_model_checkpoint"] = v
+                elif k == "clip_skip":
+                    copy_p.override_settings["CLIP_stop_at_last_layers"] = v
                 else:
                     setattr(copy_p, k, v)
 
