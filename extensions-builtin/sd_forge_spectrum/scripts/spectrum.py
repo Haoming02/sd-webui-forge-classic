@@ -1,5 +1,6 @@
 import gradio as gr
 from lib_spectrum import SpectrumNode
+from lib_spectrum.forecast_cache import ForecastCache
 from lib_spectrum.presets import PresetManager
 
 from modules import scripts
@@ -11,6 +12,8 @@ PresetManager.load_presets()
 
 class SpectrumForForge(scripts.Script):
     sorting_priority = 2026
+    spectrum_fields = ("spec_w", "spec_m", "spec_lam", "spec_window_size", "spec_flex_window", "spec_warmup_steps", "spec_stop_caching_step")
+    forecast_fields = ("forecast_threshold", "forecast_start", "forecast_end", "forecast_max_skip")
 
     def title(self):
         return "Spectrum Integrated"
@@ -20,6 +23,26 @@ class SpectrumForForge(scripts.Script):
 
     def ui(self, *args, **kwargs):
         with InputAccordion(False, label=self.title()) as enable:
+            mode = gr.Radio(["Spectrum", "Forecast Cache"], value="Spectrum", label="Mode")
+            spectrum, spectrum_args = self.spectrum_ui()
+            forecast, forecast_args = self.forecast_ui()
+
+            mode.change(
+                fn=lambda m: [gr.update(visible=m == "Spectrum"), gr.update(visible=m == "Forecast Cache")],
+                inputs=[mode],
+                outputs=[spectrum, forecast],
+                show_progress=False,
+                queue=False,
+            )
+
+        controls = [*spectrum_args, mode, *forecast_args]
+        self.paste_field_names = [*self.spectrum_fields, "Spectrum Mode", *self.forecast_fields]
+        self.infotext_fields = [PasteField(control, name) for control, name in zip(controls, self.paste_field_names)]
+        return [enable, *controls]
+
+    @staticmethod
+    def spectrum_ui():
+        with gr.Column(visible=True) as spectrum:
             with gr.Row():
                 w = gr.Slider(
                     minimum=0.0,
@@ -116,26 +139,62 @@ class SpectrumForForge(scripts.Script):
                     queue=False,
                 )
 
-        self.infotext_fields = [
-            PasteField(w, "spec_w"),
-            PasteField(m, "spec_m"),
-            PasteField(lam, "spec_lam"),
-            PasteField(window_size, "spec_window_size"),
-            PasteField(flex_window, "spec_flex_window"),
-            PasteField(warmup_steps, "spec_warmup_steps"),
-            PasteField(stop_caching_step, "spec_stop_caching_step"),
-        ]
-        self.paste_field_names = [field.label for field in self.infotext_fields]
+        return spectrum, args
 
-        return [enable, w, m, lam, window_size, flex_window, warmup_steps, stop_caching_step]
+    @staticmethod
+    def forecast_ui():
+        with gr.Column(visible=False) as forecast:
+            with gr.Row():
+                threshold = gr.Slider(
+                    minimum=0.0,
+                    maximum=3.0,
+                    value=0.2,
+                    step=0.05,
+                    label="Reuse Threshold",
+                    info="higher = more speed & less accurate",
+                )
+                max_skip = gr.Slider(
+                    minimum=1,
+                    maximum=10,
+                    value=2,
+                    step=1,
+                    label="Max Skip",
+                    info="higher = skip more steps",
+                )
+            with gr.Row():
+                start = gr.Slider(
+                    minimum=0.0,
+                    maximum=1.0,
+                    value=0.15,
+                    step=0.05,
+                    label="Start Percent",
+                    info="Run the full model before caching starts",
+                )
+                end = gr.Slider(
+                    minimum=0.0,
+                    maximum=1.0,
+                    value=0.9,
+                    step=0.05,
+                    label="End Percent",
+                    info="Run the full model for the last few steps",
+                )
+
+        args = (threshold, start, end, max_skip)
+        return forecast, args
 
     def process_before_every_sampling(self, p, enable: bool, *args, **kwargs):
         if not enable:
             return
 
-        unet = p.sd_model.forge_objects.unet
-        steps = p.hr_second_pass_steps if getattr(p, "txt2img_upscale", False) else p.steps
-        p.sd_model.forge_objects.unet = SpectrumNode.patch(unet, steps, *args)
+        s_args, mode, f_args = args[0:7], args[7], args[8:12]
 
-        for k, v in zip(["spec_w", "spec_m", "spec_lam", "spec_window_size", "spec_flex_window", "spec_warmup_steps", "spec_stop_caching_step"], args):
-            p.extra_generation_params[k] = v
+        if mode == "Forecast Cache":
+            ForecastCache(*f_args).patch(p.sampler)
+            p.extra_generation_params.update(zip(self.forecast_fields, f_args))
+        else:
+            unet = p.sd_model.forge_objects.unet
+            steps = p.hr_second_pass_steps if getattr(p, "txt2img_upscale", False) else p.steps
+            p.sd_model.forge_objects.unet = SpectrumNode.patch(unet, steps, *s_args)
+            p.extra_generation_params.update(zip(self.spectrum_fields, s_args))
+
+        p.extra_generation_params["Spectrum Mode"] = mode
