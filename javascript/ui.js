@@ -365,6 +365,14 @@ function load_webui_settings() {
     json_elem.parentElement.style.display = "none";
 }
 
+onOptionsAvailable(function () {
+    const value = opts.gallery_height || "";
+    const height = typeof value === "number" ? `${value}px` : value;
+    if (typeof height === "string" && height.trim().toLowerCase() !== "auto" && CSS.supports("min-height", height)) {
+        document.documentElement.style.setProperty("--gallery-height", height);
+    }
+});
+
 onOptionsChanged(function () {
     const elem = gradioApp().getElementById("sd_checkpoint_hash");
     const sd_checkpoint_hash = opts.sd_checkpoint_hash || "";

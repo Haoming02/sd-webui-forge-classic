@@ -334,11 +334,17 @@ input[type="checkbox"].input-accordion-checkbox {
     min-height: 3em;
 }
 
+#txt2img_gallery,
+#img2img_gallery,
+#extras_gallery {
+    min-height: var(--gallery-height, auto);
+}
+
 @media screen and (min-width: 2500px) {
 
     #txt2img_gallery,
     #img2img_gallery {
-        min-height: 768px;
+        min-height: var(--gallery-height, 768px);
     }
 }
 
