@@ -47,9 +47,7 @@ def css_html():
     light = resolve_var("background_fill_primary")
     dark = resolve_var("background_fill_primary_dark")
     head += f"<style>html {{ background-color: {light}; }} @media (prefers-color-scheme: dark) {{ html {{background-color:  {dark}; }} }}</style>"
-    if shared.opts.gallery_height:
-        head += f"<style>:root {{ --gallery-height: {shared.opts.gallery_height}; }}</style>"
-    
+
     return head
 
 
