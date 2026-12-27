@@ -812,7 +812,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         set_config(p.override_settings, is_api=True, run_callbacks=False, save_config=False, disable_log=hasattr(p, "is_xyz_pass"))
 
         # load/reload model and manage prompt cache as needed
-        if getattr(p, "txt2img_upscale", False):
+        if getattr(p, "txt2img_upscale", False) and not (getattr(p, "hr_checkpoint_name", None) is None or args.dynamic_args.pid):
             # avoid model load from hiresfix quickbutton, as it could be redundant
             pass
         else:
