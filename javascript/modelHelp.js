@@ -25,7 +25,7 @@
 
         const preset = document.getElementById("forge_ui_preset")?.querySelector("input");
         if (preset == null) return;
-        if (["sd", "xl"].includes(preset.value)) {
+        if (preset.value.includes("SD")) {
             link.style.visibility = "hidden";
             return;
         }
