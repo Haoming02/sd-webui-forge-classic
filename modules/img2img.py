@@ -211,6 +211,19 @@ def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, 
     if mask and isinstance(mask, Image.Image):
         mask = mask.point(lambda v: 255 if v > 128 else 0)
 
+    if image is None:
+        # Each img2img subtab keeps its own image box. If the active subtab
+        # has no image but another one does, use it as plain img2img instead
+        # of crashing later on None.tobytes().
+        for fallback in (init_img, init_img_with_mask, init_img_inpaint):
+            if fallback is not None:
+                image = fallback
+                mask = None
+                processing.logger.warning("No input image in the selected img2img subtab; using the uploaded image from another subtab as plain img2img.")
+                break
+    if image is None:
+        raise ValueError("No input image: upload a picture into the Init image box on the img2img tab (each subtab has its own image box).")
+
     image = images.fix_image(image)
     mask = images.fix_image(mask)
 
