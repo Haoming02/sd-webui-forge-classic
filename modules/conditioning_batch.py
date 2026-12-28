@@ -75,28 +75,44 @@ class ConditioningBatch:
         params = dynamic_args.last_extra_generation_params
         key = (tuple(texts), texts.is_negative_prompt, texts.width, texts.height, texts.distilled_cfg_scale, tuple(params.items()))
         if key in self.cache:
-            values, spec, metadata = self.cache[key]
+            values, indices, spec, metadata = self.cache[key]
             params.update(metadata)
-            return tree_unflatten([v if self.preparing else v.to(device, copy=True) for v, device in values], spec)
+            restored = [v if self.preparing else v.to(device, copy=True) for v, device in values]
+            return tree_unflatten([restored[i] for i in indices], spec)
 
         result = shared.sd_model.get_learned_conditioning(texts)
         if not self.remaining:
             return result
 
         tensors, spec = tree_flatten(result)
-        if not all(torch.is_tensor(t) for t in tensors) or (size := sum(t.nbytes for t in tensors)) > self.remaining:
-            self.remaining = 0
-            return result
+
+        views = {}
+        unique = []
+        indices = []
+        size = 0
+        for t in tensors:
+            if not torch.is_tensor(t) or t.layout != torch.strided:
+                self.remaining = 0
+                return result
+            view = (t.device, t.dtype, t.data_ptr(), t.shape, t.stride(), t.is_conj(), t.is_neg())
+            if view not in views:
+                size += t.nbytes
+                if size > self.remaining:
+                    self.remaining = 0
+                    return result
+                views[view] = len(unique)
+                unique.append(t)
+            indices.append(views[view])
 
         try:
             # Copy slices so a short prompt cannot retain a full encoder allocation
-            values = [(t.to("cpu", copy=True, memory_format=torch.contiguous_format), t.device) for t in tensors]
+            values = [(t.to("cpu", copy=True, memory_format=torch.contiguous_format), t.device) for t in unique]
         except (MemoryError, RuntimeError):
             self.remaining = 0
             return result
-        self.cache[key] = values, spec, params.copy()
+        self.cache[key] = values, indices, spec, params.copy()
         self.remaining -= size
-        return tree_unflatten([v for v, _ in values], spec) if self.preparing else result
+        return tree_unflatten([values[i][0] for i in indices], spec) if self.preparing else result
 
     def setup_conds(self, p: "StableDiffusionProcessing"):
         upcoming, self.upcoming = self.upcoming, None
@@ -142,6 +158,7 @@ class ConditioningBatch:
         model.extra_generation_params, model.comments = {}, []
         self.preparing = True
         try:
+            cached_c, cached_uc = p.cached_c.copy(), p.cached_uc.copy()
             for source, n in upcoming:
                 if not self.remaining or shared.state.interrupted or shared.state.stopping_generation or shared.state.skipped:
                     break
@@ -156,7 +173,7 @@ class ConditioningBatch:
                 future.parse_extra_network_prompts()
                 if not future.prompts or future.extra_network_data != p.extra_network_data:
                     break
-                future.cached_c, future.cached_uc = p.cached_c.copy(), p.cached_uc.copy()
+                future.cached_c, future.cached_uc = cached_c, cached_uc
                 future._conditioning_batch = self
                 future.setup_conds()
         except _CacheFull:

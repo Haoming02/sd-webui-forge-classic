@@ -927,6 +927,7 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
         if state.job_count == -1:
             state.job_count = p.n_iter
 
+        skipped_batches = set()
         group_size = conditioning_batch.group_size(p)
         group = conditioning_group if group_size > 1 else None
 
@@ -981,8 +982,16 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                 p.setup_conds()
             else:
                 group.setup_conds(p)
-                if state.interrupted:
-                    break
+
+            if state.interrupted:
+                break
+            if state.skipped:
+                skipped_batches.add(n)
+                state.current_latent = None
+                state.nextjob()
+                if getattr(p, "enable_hr", False):
+                    state.nextjob()
+                continue
 
             p.extra_generation_params.update(p.sd_model.extra_generation_params)
 
@@ -1150,6 +1159,12 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                     processed = Processed(p, [])
                     file.write(processed.infotext(p, 0))
 
+        if skipped_batches and output_images:
+            for attr in ("all_prompts", "all_negative_prompts", "all_seeds", "all_subseeds"):
+                values = getattr(p, attr)
+                setattr(p, attr, [v for i, v in enumerate(values) if i // p.batch_size not in skipped_batches])
+            p.main_prompt, p.main_negative_prompt = p.all_prompts[0], p.all_negative_prompts[0]
+
         if not infotexts:
             infotexts.append(Processed(p, []).infotext(p, 0))
 
@@ -1157,7 +1172,7 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
 
         index_of_first_image = 0
         unwanted_grid_because_of_img_count = len(output_images) < 2 and opts.grid_only_if_multiple
-        if (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count:
+        if output_images and (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count:
             grid = images.image_grid(output_images, p.batch_size)
             text = grid_infotext or infotext(use_main_prompt=True)
 

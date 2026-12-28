@@ -185,7 +185,7 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
         if proc is None:
             proc = process_images(p, conditioning_group=group)
 
-        if not discard_further_results and proc:
+        if not discard_further_results and proc and proc.images:
             if batch_results:
                 batch_results.images.extend(proc.images)
                 batch_results.infotexts.extend(proc.infotexts)

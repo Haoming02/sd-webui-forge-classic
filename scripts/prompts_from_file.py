@@ -267,6 +267,9 @@ class PromptsFromTexts(scripts.Script):
             if checkbox_iterate:
                 p.seed = p.seed + (p.batch_size * p.n_iter)
 
+            if not proc.images:
+                continue
+
             all_prompts += proc.all_prompts
             all_negative_prompts += proc.all_negative_prompts
             all_seeds += proc.all_seeds
