@@ -71,6 +71,7 @@ def webui_worker():
     launch_api = cmd_opts.api
 
     from modules import (
+        extensions,
         progress,
         script_callbacks,
         shared,
@@ -102,7 +103,19 @@ def webui_worker():
             elif shared.opts.auto_launch_browser == "Local":
                 auto_launch_browser = not cmd_opts.webui_is_non_local
 
+        from modules.paths_internal import script_path
         from modules_forge.forge_canvas.canvas import canvas_js_root_path
+
+        # script_path is not covered by the default `gradio_allowed_path` when using --data-dir
+        static_paths = [os.path.join(script_path, name) for name in ("html", "javascript", "script.js", "style.css")]
+        for ext in extensions.active():
+            if not ext.is_builtin:
+                continue
+            for suffix in (".js", ".mjs"):
+                static_paths.extend(file.path for file in ext.list_files("javascript", suffix))
+            stylesheet = os.path.join(ext.path, "style.css")
+            if os.path.isfile(stylesheet):
+                static_paths.append(stylesheet)
 
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,
@@ -115,7 +128,7 @@ def webui_worker():
             auth=gradio_auth_creds,
             inbrowser=auto_launch_browser,
             prevent_thread_lock=True,
-            allowed_paths=cmd_opts.gradio_allowed_path + [canvas_js_root_path],
+            allowed_paths=cmd_opts.gradio_allowed_path + [canvas_js_root_path, *static_paths],
             app_kwargs={
                 "docs_url": "/docs",
                 "redoc_url": "/redoc",
