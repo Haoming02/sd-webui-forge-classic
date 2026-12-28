@@ -290,8 +290,8 @@ def unload_model_weights(*args, **kwargs):
     model_data.sd_model = FakeInitialModel()
     model_data.forge_hash = ""
 
-    memory_management.soft_empty_cache()
     gc.collect()
+    memory_management.soft_empty_cache()
 
 
 def list_loaded_weights():
@@ -355,8 +355,8 @@ def forge_model_reload():
         model_data.sd_model = None
         model_data.forge_hash = ""
         memory_management.unload_all_models()
-        memory_management.soft_empty_cache()
         gc.collect()
+        memory_management.soft_empty_cache()
 
     timer.record("unload existing model")
 
