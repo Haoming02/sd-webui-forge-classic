@@ -45,8 +45,13 @@ def create_task_id(task_type):
     return f"task({task_type}-{res})"
 
 
+def _copy_results(res):
+    # gradio empties the update dicts when sending a response, so each response needs its own copy
+    return [dict(x) if isinstance(x, dict) else x for x in res]
+
+
 def record_results(id_task, res):
-    recorded_results.append((id_task, res))
+    recorded_results.append((id_task, _copy_results(res)))
     if len(recorded_results) > recorded_results_limit:
         recorded_results.pop(0)
 
@@ -155,6 +160,9 @@ def restore_progress(id_task):
 
     res = next(iter([x[1] for x in recorded_results if id_task == x[0]]), None)
     if res is not None:
+        res = _copy_results(res)
+        if len(res) == 4:  # txt2img_upscale does not return a video
+            res.insert(1, gr.skip())
         return res
 
-    return gr.skip(), gr.skip(), gr.skip(), f"Couldn't restore progress for {id_task}: results either have been discarded or never were obtained"
+    return gr.skip(), gr.skip(), gr.skip(), gr.skip(), f"Couldn't restore progress for {id_task}: results either have been discarded or never were obtained"
