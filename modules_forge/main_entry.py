@@ -349,7 +349,9 @@ def on_preset_change(preset_name: str):
     modules = models.get("modules", [])
     dtype = models.get("dtype", "Automatic")
 
-    if (fps := (preset.fps or default.fps)) > 1:
+    if preset.arch == "minimax":
+        batch_args_t2i = {"minimum": 5, "maximum": 362, "step": 17, "label": "Frames", "value": preset.t2i.batch_size}
+    elif (fps := (preset.fps or default.fps)) > 1:
         batch_args_t2i = {"minimum": 1, "maximum": fps * 15 + 1, "step": fps, "label": "Frames", "value": preset.t2i.batch_size}
     else:
         batch_args_t2i = {"minimum": 1, "maximum": 8, "step": 1, "label": "Batch Size", "value": preset.t2i.batch_size}

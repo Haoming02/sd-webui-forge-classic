@@ -106,6 +106,16 @@ class Qwen3VL_4BConfig(Qwen3VL_8BConfig):
 
 
 @dataclass
+class Qwen3VL_32BConfig(Qwen3VL_8BConfig):
+    hidden_size: int = 5120
+    intermediate_size: int = 25600
+    num_hidden_layers: int = 50
+    num_attention_heads: int = 64
+    lm_head: bool = False
+    final_norm: bool = False
+
+
+@dataclass
 class Qwen25_7BVLI_Config:
     vocab_size: int = 152064
     hidden_size: int = 3584
@@ -657,7 +667,7 @@ from backend.nn.llm.qwen35 import (
 class Qwen3VL(BaseLlama, nn.Module):
     def __init__(self, config_dict, *, model_type: str):
         super().__init__()
-        config = {"qwen3vl_4b": Qwen3VL_4BConfig, "qwen3vl_8b": Qwen3VL_8BConfig}[model_type]()
+        config = {"qwen3vl_4b": Qwen3VL_4BConfig, "qwen3vl_8b": Qwen3VL_8BConfig, "qwen3vl_32b": Qwen3VL_32BConfig}[model_type]()
 
         _config_dict = asdict(config)
         for key, value in _config_dict.items():
