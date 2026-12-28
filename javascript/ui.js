@@ -115,16 +115,9 @@ function get_img2img_tab_index() {
     return res;
 }
 
-function create_submit_args(args) {
-    // Currently, txt2img and img2img also send the output args (gallery / player / generation_info / infotext / html_log) whenever you generate a new image.
-    const res = Array.from(args);
-
-    if (Array.isArray(res[res.length - 5])) return res.slice(0, res.length - 5);
-    else if (Array.isArray(res[res.length - 4])) return res.slice(0, res.length - 4);
-    else if (Array.isArray(res[res.length - 3])) return res.slice(0, res.length - 3);
-
-    // NOTE: If gradio at some point stops sending outputs, this may break something
-    return res;
+function create_submit_args(args, outputCount) {
+    // Gradio appends each declared output, even when the gallery is null after a video.
+    return Array.from(args).slice(0, -outputCount);
 }
 
 function setSubmitButtonsVisibility(tabname, showInterrupt, showSkip, showInterrupting) {
@@ -148,6 +141,10 @@ function showRestoreProgressButton(tabname, show) {
 }
 
 function submit() {
+    return submitTxt2img(create_submit_args(arguments, 5));
+}
+
+function submitTxt2img(res) {
     showSubmitButtons("txt2img", false);
 
     const id = randomId();
@@ -164,13 +161,12 @@ function submit() {
         },
     );
 
-    const res = create_submit_args(arguments);
     res[0] = id;
     return res;
 }
 
 function submit_txt2img_upscale() {
-    const res = submit(...arguments);
+    const res = submitTxt2img(create_submit_args(arguments, 4));
     res[2] = selected_gallery_index();
     return res;
 }
@@ -192,7 +188,7 @@ function submit_img2img() {
         },
     );
 
-    const res = create_submit_args(arguments);
+    const res = create_submit_args(arguments, 5);
     res[0] = id;
     return res;
 }
@@ -211,7 +207,7 @@ function submit_extras() {
         },
     );
 
-    const res = create_submit_args(arguments);
+    const res = create_submit_args(arguments, 3);
     res[0] = id;
     return res;
 }
@@ -311,7 +307,7 @@ function modelmerger() {
     const id = randomId();
     requestProgress(id, gradioApp().getElementById("modelmerger_results_panel"), null, function () { });
 
-    const res = create_submit_args(arguments);
+    const res = create_submit_args(arguments, 5);
     res[0] = id;
     return res;
 }
