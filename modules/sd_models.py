@@ -132,7 +132,9 @@ def setup_model():
 
 
 def checkpoint_tiles(use_short=False):
-    checkpoints = sorted(checkpoints_list.values(), key=lambda info: model_path_sort_key(info.filename))
+    with checkpoints_lock:
+        checkpoints = list(checkpoints_list.values())
+    checkpoints.sort(key=lambda info: model_path_sort_key(info.filename))
     return [info.short_title if use_short else info.name for info in checkpoints]
 
 
