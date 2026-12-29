@@ -1,5 +1,6 @@
 import os
 from contextlib import closing
+from copy import copy
 from pathlib import Path
 
 import gradio as gr
@@ -8,7 +9,7 @@ from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 import modules.processing as processing
 import modules.scripts
 import modules.shared as shared
-from modules import images
+from modules import conditioning_batch, images
 from modules.infotext_utils import (
     create_override_settings_dict,
     parse_generation_parameters,
@@ -56,9 +57,69 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
     height = p.height
     override_settings = p.override_settings
     sd_model_checkpoint_override = get_closet_checkpoint_match(override_settings.get("sd_model_checkpoint", None))
+
+    def apply_png_info(job, img, image_path):
+        try:
+            if png_info_dir:
+                info_img_path = os.path.join(png_info_dir, image_path.name)
+                with images.read(info_img_path) if job is p else Image.open(info_img_path) as info_img:
+                    geninfo, _ = images.read_info_from_image(info_img)
+            else:
+                geninfo, _ = images.read_info_from_image(img)
+            _orig: str = shared.opts.infotext_styles
+            shared.opts.infotext_styles = "Ignore"
+            try:
+                parsed_parameters = parse_generation_parameters(geninfo)
+            finally:
+                shared.opts.infotext_styles = _orig
+            parsed_parameters = {k: v for k, v in parsed_parameters.items() if k in (png_info_props or [])}
+        except Exception:
+            parsed_parameters = {}
+
+        if "Filename" in (png_info_props or []):
+            filename = image_path.stem
+            parsed_parameters["Filename"] = filename.replace("(", "\\(").replace(")", "\\)")
+
+        job.prompt = "".join(
+            [
+                prompt,
+                (" " + parsed_parameters["Prompt"] if "Prompt" in parsed_parameters else ""),
+                (" " + parsed_parameters["Filename"] if "Filename" in parsed_parameters else ""),
+            ]
+        )
+        job.negative_prompt = negative_prompt + (" " + parsed_parameters["Negative prompt"] if "Negative prompt" in parsed_parameters else "")
+        job.seed = int(parsed_parameters.get("Seed", seed))
+        job.cfg_scale = float(parsed_parameters.get("CFG scale", cfg_scale))
+        job.sampler_name = parsed_parameters.get("Sampler", sampler_name)
+        job.steps = int(parsed_parameters.get("Steps", steps))
+
+        model_info = get_closet_checkpoint_match(parsed_parameters.get("Model hash", None))
+        if model_info is not None:
+            job.override_settings["sd_model_checkpoint"] = model_info.name
+        elif sd_model_checkpoint_override:
+            job.override_settings["sd_model_checkpoint"] = sd_model_checkpoint_override
+        else:
+            job.override_settings.pop("sd_model_checkpoint", None)
+
+    def preview(image):
+        if not to_scale and not use_png_info:
+            return p
+
+        future = copy(p)
+        # Read only the header. The real job still loads its own pixels and mask.
+        with Image.open(image) as img:
+            if to_scale:
+                future.width = sRound(img.width * scale_by)
+                future.height = sRound(img.height * scale_by)
+            if use_png_info:
+                future.override_settings = p.override_settings.copy()
+                apply_png_info(future, img, Path(image))
+        return future
+
     batch_results = None
     discard_further_results = False
-    for i, image in enumerate(batch_images):
+    size = 1 if args and args[0] else conditioning_batch.group_size(p)
+    for i, (image, group) in enumerate(conditioning_batch.grouped_jobs(batch_images, size, preview)):
         state.job = f"{i+1} out of {len(batch_images)}"
         if state.skipped:
             state.skipped = False
@@ -109,44 +170,7 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
             p.image_mask = mask_image
 
         if use_png_info:
-            try:
-                info_img = img
-                if png_info_dir:
-                    info_img_path = os.path.join(png_info_dir, os.path.basename(image))
-                    info_img = images.read(info_img_path)
-                geninfo, _ = images.read_info_from_image(info_img)
-                _orig: str = shared.opts.infotext_styles
-                shared.opts.infotext_styles = "Ignore"
-                parsed_parameters = parse_generation_parameters(geninfo)
-                shared.opts.infotext_styles = _orig
-                parsed_parameters = {k: v for k, v in parsed_parameters.items() if k in (png_info_props or [])}
-            except Exception:
-                parsed_parameters = {}
-
-            if "Filename" in png_info_props:
-                filename = image_path.stem
-                parsed_parameters["Filename"] = filename.replace("(", "\\(").replace(")", "\\)")
-
-            p.prompt = "".join(
-                [
-                    prompt,
-                    (" " + parsed_parameters["Prompt"] if "Prompt" in parsed_parameters else ""),
-                    (" " + parsed_parameters["Filename"] if "Filename" in parsed_parameters else ""),
-                ]
-            )
-            p.negative_prompt = negative_prompt + (" " + parsed_parameters["Negative prompt"] if "Negative prompt" in parsed_parameters else "")
-            p.seed = int(parsed_parameters.get("Seed", seed))
-            p.cfg_scale = float(parsed_parameters.get("CFG scale", cfg_scale))
-            p.sampler_name = parsed_parameters.get("Sampler", sampler_name)
-            p.steps = int(parsed_parameters.get("Steps", steps))
-
-            model_info = get_closet_checkpoint_match(parsed_parameters.get("Model hash", None))
-            if model_info is not None:
-                p.override_settings["sd_model_checkpoint"] = model_info.name
-            elif sd_model_checkpoint_override:
-                p.override_settings["sd_model_checkpoint"] = sd_model_checkpoint_override
-            else:
-                p.override_settings.pop("sd_model_checkpoint", None)
+            apply_png_info(p, img, image_path)
 
         if output_dir:
             p.outpath_samples = output_dir
@@ -159,9 +183,9 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
         proc = modules.scripts.scripts_img2img.run(p, *args)
 
         if proc is None:
-            proc = process_images(p)
+            proc = process_images(p, conditioning_group=group)
 
-        if not discard_further_results and proc:
+        if not discard_further_results and proc and proc.images:
             if batch_results:
                 batch_results.images.extend(proc.images)
                 batch_results.infotexts.extend(proc.infotexts)

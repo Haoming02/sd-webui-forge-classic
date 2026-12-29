@@ -198,7 +198,7 @@ class PiDForForge(scripts.Script):
         i2i.script_args = None
 
         try:
-            if (processed := process_images(i2i)) is not None:
+            if (processed := process_images(i2i)) is not None and processed.images:
                 assert len(processed.images) == 1
                 image: Image.Image = processed.images[0]
                 info = original_info or processed.infotexts[0]

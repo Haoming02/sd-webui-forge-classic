@@ -27,7 +27,7 @@ from backend import args, memory_management
 from backend.logging import setup_logger
 from backend.modules.k_prediction import rescale_zero_terminal_snr_sigmas
 from backend.utils import hash_tensor
-from modules import devices, errors, extra_networks, images, infotext_utils, masking, profiling, prompt_parser, rng, scripts, sd_samplers, sd_samplers_common, sd_unet, sd_vae_approx
+from modules import conditioning_batch, devices, errors, extra_networks, images, infotext_utils, masking, profiling, prompt_parser, rng, scripts, sd_samplers, sd_samplers_common, sd_unet, sd_vae_approx
 from modules.sd_models import apply_token_merging, forge_model_reload
 from modules.sd_samplers_common import approximation_indexes, decode_first_stage, images_tensor_to_samples
 from modules.shared import cmd_opts, opts, state
@@ -193,6 +193,7 @@ class StableDiffusionProcessing:
     script_args_value: list = field(default=None, init=False)
     scripts_setup_complete: bool = field(default=False, init=False)
 
+    _conditioning_batch = None
     cached_uc = [None, None, None]
     cached_c = [None, None, None]
 
@@ -428,7 +429,7 @@ class StableDiffusionProcessing:
             opts.sdxl_crop_top,
             opts.emphasis,
             opts.moss_do_reference if args.dynamic_args.moss and self.sd_model.has_vision else None,
-            hash_tensor(self.init_latent) if isinstance(self, StableDiffusionProcessingImg2Img) else None,
+            hash_tensor(self.init_latent) if isinstance(self, StableDiffusionProcessingImg2Img) and not (self._conditioning_batch and self._conditioning_batch.preparing) else None,
         )
 
     def get_conds_with_caching(self, function: prompt_parser.get_learned_conditioning | prompt_parser.get_multicond_learned_conditioning, required_prompts, steps, caches, extra_network_data, hires_steps=None):
@@ -456,7 +457,7 @@ class StableDiffusionProcessing:
 
         shared.sd_model.set_clip_skip(int(opts.CLIP_stop_at_last_layers))
 
-        cache[1] = function(shared.sd_model, required_prompts, steps, hires_steps)
+        cache[1] = function(self._conditioning_batch or shared.sd_model, required_prompts, steps, hires_steps)
 
         last_extra_generation_params = args.dynamic_args.last_extra_generation_params
 
@@ -481,7 +482,8 @@ class StableDiffusionProcessing:
 
         if self.cfg_scale == 1:
             self.uc = None
-            logger.info("Negative Prompts are Ignored when CFG = 1.0")
+            if self._conditioning_batch is None or not self._conditioning_batch.preparing:
+                logger.info("Negative Prompts are Ignored when CFG = 1.0")
         else:
             self.uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
 
@@ -793,8 +795,8 @@ def manage_model_and_prompt_cache(p: StableDiffusionProcessing):
 _overridden_modules: Optional[list[str]] = None
 
 
-def process_images(p: StableDiffusionProcessing) -> Processed:
-    """applies settings overrides (if any) before processing images, then restores settings as applicable."""
+def process_images(p: StableDiffusionProcessing, *, conditioning_group: Optional[conditioning_batch.ConditioningBatch] = None) -> Processed:
+    """applies settings overrides (if any) before processing images, then restores settings as applicable"""
     if p.scripts is not None:
         p.scripts.before_process(p)
 
@@ -831,7 +833,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
 
         with profiling.Profiler():
-            res = process_images_inner(p)
+            res = process_images_inner(p, conditioning_group)
 
     finally:
         # restore original options
@@ -844,7 +846,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     return res
 
 
-def process_images_inner(p: StableDiffusionProcessing) -> Processed:
+def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optional[conditioning_batch.ConditioningBatch] = None) -> Processed:
     """this is the main loop that both txt2img and img2img use; it calls func_init once inside all the scopes and func_sample once per batch"""
 
     _times = 1
@@ -925,6 +927,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         if state.job_count == -1:
             state.job_count = p.n_iter
 
+        skipped_batches = set()
+        group_size = conditioning_batch.group_size(p)
+        group = conditioning_group if group_size > 1 else None
+
         for n in range(p.n_iter):
             p.iteration = n
 
@@ -968,7 +974,24 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
 
-            p.setup_conds()
+            if conditioning_group is None and group_size > 1 and p.n_iter > 1 and n % group_size == 0:
+                upcoming = range(n + 1, min(n + group_size, p.n_iter))
+                group = conditioning_batch.ConditioningBatch((p, i) for i in upcoming) if upcoming else None
+
+            if group is None:
+                p.setup_conds()
+            else:
+                group.setup_conds(p)
+
+            if state.interrupted:
+                break
+            if state.skipped:
+                skipped_batches.add(n)
+                state.current_latent = None
+                state.nextjob()
+                if getattr(p, "enable_hr", False):
+                    state.nextjob()
+                continue
 
             p.extra_generation_params.update(p.sd_model.extra_generation_params)
 
@@ -1136,6 +1159,12 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     processed = Processed(p, [])
                     file.write(processed.infotext(p, 0))
 
+        if skipped_batches and output_images:
+            for attr in ("all_prompts", "all_negative_prompts", "all_seeds", "all_subseeds"):
+                values = getattr(p, attr)
+                setattr(p, attr, [v for i, v in enumerate(values) if i // p.batch_size not in skipped_batches])
+            p.main_prompt, p.main_negative_prompt = p.all_prompts[0], p.all_negative_prompts[0]
+
         if not infotexts:
             infotexts.append(Processed(p, []).infotext(p, 0))
 
@@ -1143,7 +1172,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
         index_of_first_image = 0
         unwanted_grid_because_of_img_count = len(output_images) < 2 and opts.grid_only_if_multiple
-        if (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count:
+        if output_images and (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count:
             grid = images.image_grid(output_images, p.batch_size)
             text = grid_infotext or infotext(use_main_prompt=True)
 

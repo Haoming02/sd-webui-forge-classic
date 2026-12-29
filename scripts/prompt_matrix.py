@@ -100,6 +100,8 @@ class PromptMatrix(scripts.Script):
         p.seed = [p.seed + (i if different_seeds else 0) for i in range(len(all_prompts))]
 
         processed = process_images(p)
+        if len(processed.images) < combination_count:
+            return processed
 
         grid = images.image_grid(processed.images, p.batch_size, rows=1 << ((len(prompt_matrix_parts) - 1) // 2))
         grid = images.draw_prompt_matrix(grid, processed.images[0].width, processed.images[0].height, prompt_matrix_parts, margin_size)
