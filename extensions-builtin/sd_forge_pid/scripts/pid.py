@@ -18,7 +18,7 @@ from modules.processing import (
     logger,
     process_images,
 )
-from modules.sd_models import checkpoint_tiles
+from modules.sd_models import checkpoint_titles
 from modules.sd_vae import vae_dict
 from modules.shared import opts, state
 from modules.ui_components import InputAccordion
@@ -27,7 +27,7 @@ from modules_forge.main_entry import module_list
 
 class PiDForForge(scripts.Script):
     def __init__(self):
-        self.models: list[str] = [m for m in checkpoint_tiles(use_short=True) if "pid" in m.lower()]
+        self.models: list[str] = [m for m in checkpoint_titles(use_short=True) if "pid" in m.lower()]
 
     def title(self):
         return "PiD Integrated"
