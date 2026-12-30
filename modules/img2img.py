@@ -142,13 +142,17 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
             p.width = width
             p.height = height
 
+        image_path = Path(image)
+        if use_png_info:
+            # Read before resizing, which discards the metadata
+            apply_png_info(p, img, image_path)
+
         _w, _h = img.size
         if p.resize_mode < 4 and not (_w % _STEP == 0 and _h % _STEP == 0):
             img = images.resize_image(1, img, sRound(_w), sRound(_h))
 
         p.init_images = [img] * p.batch_size
 
-        image_path = Path(image)
         if is_inpaint_batch:
             # try to find corresponding mask for an image using simple filename matching
             if len(inpaint_masks) == 1:
@@ -168,9 +172,6 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
 
             mask_image = images.read(mask_image_path)
             p.image_mask = mask_image
-
-        if use_png_info:
-            apply_png_info(p, img, image_path)
 
         if output_dir:
             p.outpath_samples = output_dir
