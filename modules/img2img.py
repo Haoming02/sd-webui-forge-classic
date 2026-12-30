@@ -1,6 +1,7 @@
 import os
 from contextlib import closing
 from copy import copy
+from math import isfinite
 from pathlib import Path
 
 import gradio as gr
@@ -55,8 +56,7 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
     steps = p.steps
     width = p.width
     height = p.height
-    override_settings = p.override_settings
-    sd_model_checkpoint_override = get_closet_checkpoint_match(override_settings.get("sd_model_checkpoint", None))
+    sd_model_checkpoint_override = get_closet_checkpoint_match(p.override_settings.get("sd_model_checkpoint"))
 
     def apply_png_info(job, img, image_path):
         try:
@@ -76,6 +76,12 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
         except Exception:
             parsed_parameters = {}
 
+        def number(key, default, convert):
+            try:
+                return convert(parsed_parameters[key])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return default
+
         if "Filename" in (png_info_props or []):
             filename = image_path.stem
             parsed_parameters["Filename"] = filename.replace("(", "\\(").replace(")", "\\)")
@@ -88,16 +94,16 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
             ]
         )
         job.negative_prompt = negative_prompt + (" " + parsed_parameters["Negative prompt"] if "Negative prompt" in parsed_parameters else "")
-        job.seed = int(parsed_parameters.get("Seed", seed))
-        job.cfg_scale = float(parsed_parameters.get("CFG scale", cfg_scale))
+        job.seed = number("Seed", seed, int)
+        metadata_cfg = number("CFG scale", cfg_scale, float)
+        job.cfg_scale = metadata_cfg if isfinite(metadata_cfg) else cfg_scale
         job.sampler_name = parsed_parameters.get("Sampler", sampler_name)
-        job.steps = int(parsed_parameters.get("Steps", steps))
+        metadata_steps = number("Steps", steps, int)
+        job.steps = metadata_steps if metadata_steps > 0 else steps
 
-        model_info = get_closet_checkpoint_match(parsed_parameters.get("Model hash", None))
+        model_info = get_closet_checkpoint_match(parsed_parameters.get("Model hash")) or sd_model_checkpoint_override
         if model_info is not None:
             job.override_settings["sd_model_checkpoint"] = model_info.name
-        elif sd_model_checkpoint_override:
-            job.override_settings["sd_model_checkpoint"] = sd_model_checkpoint_override
         else:
             job.override_settings.pop("sd_model_checkpoint", None)
 
@@ -142,12 +148,6 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
             p.width = width
             p.height = height
 
-        _w, _h = img.size
-        if p.resize_mode < 4 and not (_w % _STEP == 0 and _h % _STEP == 0):
-            img = images.resize_image(1, img, sRound(_w), sRound(_h))
-
-        p.init_images = [img] * p.batch_size
-
         image_path = Path(image)
         if is_inpaint_batch:
             # try to find corresponding mask for an image using simple filename matching
@@ -170,7 +170,14 @@ def process_batch(p: StableDiffusionProcessingImg2Img, input, output_dir, inpain
             p.image_mask = mask_image
 
         if use_png_info:
+            # The resize below discards the source metadata.
             apply_png_info(p, img, image_path)
+
+        _w, _h = img.size
+        if p.resize_mode < 4 and not (_w % _STEP == 0 and _h % _STEP == 0):
+            img = images.resize_image(1, img, sRound(_w), sRound(_h))
+
+        p.init_images = [img] * p.batch_size
 
         if output_dir:
             p.outpath_samples = output_dir
