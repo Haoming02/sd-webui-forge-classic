@@ -42,7 +42,7 @@ def refresh_unet_list():
 def list_checkpoint_tiles(use_short=False):
     import modules.sd_models
 
-    return modules.sd_models.checkpoint_tiles(use_short)
+    return modules.sd_models.checkpoint_titles(use_short)
 
 
 def refresh_checkpoints():
