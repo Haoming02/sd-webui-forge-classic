@@ -1795,6 +1795,9 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
                     self.sd_model.comments.append(massage)
                     logger.warning(massage)
             else:
+                if self.resize_mode == 3:
+                    logger.warning('"Latent Upscale" is not supported for "Whole picture" inpainting; falling back to "Just Resize"')
+                    self.resize_mode = 0
                 image_mask = images.resize_image(self.resize_mode, image_mask, self.width, self.height)
                 np_mask = np.array(image_mask, dtype=np.float32) / 255.0
                 np_mask = np.clip((np.power(np_mask, 0.5) * 255.0).round(), 0, 255).astype(np.uint8)
