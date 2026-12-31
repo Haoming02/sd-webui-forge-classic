@@ -27,6 +27,8 @@ class ScriptComments(scripts.Script):
         return scripts.AlwaysVisible
 
     def process(self, p: "StableDiffusionProcessing", *args):
+        vars(p).pop("_all_prompts_c", None)
+        vars(p).pop("_all_negative_prompts_c", None)
         if not shared.opts.enable_prompt_comments:
             return
 
@@ -52,17 +54,15 @@ shared.options_templates.update(
     shared.options_section(
         ("ui_comments", "Comments", "ui"),
         {
-            "enable_prompt_comments": shared.OptionInfo(True, "Remove Comments from Prompts").html(
-                """
+            "enable_prompt_comments": shared.OptionInfo(True, "Remove Comments from Prompts").html("""
 <b>Comment Syntax:</b><br>
 <ul style='margin-left: 2em'>
 <li># ...</li>
 <li>// ...</li>
 <li>/* ... */</li>
 </ul>
-                """
-            ),
-            "save_prompt_comments": shared.OptionInfo(False, "Save Raw Comments").info("include the comments in Infotext"),
+            """),
+            "save_prompt_comments": shared.OptionInfo(False, "Save Raw Comments").info("Keep comments in infotext and prompt-based settings"),
         },
     )
 )

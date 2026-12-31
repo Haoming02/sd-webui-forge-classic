@@ -911,6 +911,7 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
     if p.scripts is not None:
         p.scripts.process(p)
 
+    save_comments = opts.save_prompt_comments and hasattr(p, "_all_prompts_c") and hasattr(p, "_all_negative_prompts_c")
     infotexts = []
     output_images = []
     grid_infotext = None
@@ -945,10 +946,11 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                 sd_models.forge_model_reload()  # model can be changed for example by refiner, hiresfix
 
             p.sd_model.forge_objects = p.sd_model.forge_objects_original.shallow_copy()
-            p.prompts = p.all_prompts[n * p.batch_size : (n + 1) * p.batch_size]
-            p.negative_prompts = p.all_negative_prompts[n * p.batch_size : (n + 1) * p.batch_size]
-            p.seeds = p.all_seeds[n * p.batch_size : (n + 1) * p.batch_size]
-            p.subseeds = p.all_subseeds[n * p.batch_size : (n + 1) * p.batch_size]
+            batch = slice(n * p.batch_size, (n + 1) * p.batch_size)
+            p.prompts = p.all_prompts[batch]
+            p.negative_prompts = p.all_negative_prompts[batch]
+            p.seeds = p.all_seeds[batch]
+            p.subseeds = p.all_subseeds[batch]
 
             if args.dynamic_args.pid:
                 _shape = (3, p.height, p.width)
@@ -1045,20 +1047,21 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
             if p.scripts is not None:
                 p.scripts.postprocess_batch(p, x_samples_ddim, batch_number=n)
 
-                p.prompts = p.all_prompts[n * p.batch_size : (n + 1) * p.batch_size]
-                p.negative_prompts = p.all_negative_prompts[n * p.batch_size : (n + 1) * p.batch_size]
+                p.prompts = p.all_prompts[batch]
+                p.negative_prompts = p.all_negative_prompts[batch]
 
                 batch_params = scripts.PostprocessBatchListArgs(list(x_samples_ddim))
                 p.scripts.postprocess_batch_list(p, batch_params, batch_number=n)
                 x_samples_ddim = batch_params.images
 
-            def infotext(index=0, use_main_prompt=False):
-                if opts.save_prompt_comments and hasattr(p, "_all_prompts_c") and hasattr(p, "_all_negative_prompts_c"):
-                    _prompts = p._all_prompts_c[n * p.batch_size : (n + 1) * p.batch_size]
-                    _negative_prompts = p._all_negative_prompts_c[n * p.batch_size : (n + 1) * p.batch_size]
-                    return create_infotext(p, _prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=_negative_prompts)
+            if save_comments:
+                save_prompts = p._all_prompts_c[batch]
+                save_negative_prompts = p._all_negative_prompts_c[batch]
+            else:
+                save_prompts, save_negative_prompts = p.prompts, p.negative_prompts
 
-                return create_infotext(p, p.prompts, p.seeds, p.subseeds, use_main_prompt=use_main_prompt, index=index, all_negative_prompts=p.negative_prompts)
+            def infotext(index=0, use_main_prompt=False):
+                return create_infotext(p, save_prompts, p.seeds, p.subseeds, use_main_prompt=use_main_prompt and not save_comments, index=index, all_negative_prompts=save_negative_prompts)
 
             save_samples = p.save_samples(is_video=_is_video)
             if _is_video:
@@ -1073,7 +1076,7 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
 
                 if p.restore_faces:
                     if save_samples and opts.save_images_before_face_restoration:
-                        images.save_image(Image.fromarray(x_sample), p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-face-restoration")
+                        images.save_image(Image.fromarray(x_sample), p.outpath_samples, "", p.seeds[i], save_prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-face-restoration")
 
                     devices.torch_gc()
 
@@ -1104,7 +1107,7 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                 if p.color_corrections is not None and i < len(p.color_corrections):
                     if save_samples and opts.save_images_before_color_correction:
                         image_without_cc, _ = apply_overlay(image, p.paste_to, overlay_image)
-                        images.save_image(image_without_cc, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-color-correction")
+                        images.save_image(image_without_cc, p.outpath_samples, "", p.seeds[i], save_prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-color-correction")
                     image = apply_color_correction(p.color_corrections[i], image)
 
                 # If the intention is to show the output from the model
@@ -1120,11 +1123,12 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                     p.scripts.postprocess_image_after_composite(p, pp)
                     image = pp.image
 
-                if not output_images:
-                    grid_infotext = pp.infotext
                 text = pp.infotext or infotext(i)
+                if not output_images:
+                    grid_prompt = save_prompts[0] if save_comments else p.all_prompts[batch.start]
+                    grid_infotext = text if save_comments else pp.infotext
                 if save_samples:
-                    images.save_image(image, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=text, p=p, suffix=pp.suffix)
+                    images.save_image(image, p.outpath_samples, "", p.seeds[i], save_prompts[i], opts.samples_format, info=text, p=p, suffix=pp.suffix)
 
                 infotexts.append(text)
                 if opts.enable_pnginfo:
@@ -1135,14 +1139,14 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                     if opts.return_mask or opts.save_mask:
                         image_mask = mask_for_overlay.convert("RGB")
                         if save_samples and opts.save_mask:
-                            images.save_image(image_mask, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask")
+                            images.save_image(image_mask, p.outpath_samples, "", p.seeds[i], save_prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask")
                         if opts.return_mask:
                             output_images.append(image_mask)
 
                     if opts.return_mask_composite or opts.save_mask_composite:
                         image_mask_composite = Image.composite(original_denoised_image.convert("RGBA").convert("RGBa"), Image.new("RGBa", original_denoised_image.size), images.resize_image(2, mask_for_overlay, *original_denoised_image.size).convert("L")).convert("RGBA")
                         if save_samples and opts.save_mask_composite:
-                            images.save_image(image_mask_composite, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask-composite")
+                            images.save_image(image_mask_composite, p.outpath_samples, "", p.seeds[i], save_prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask-composite")
                         if opts.return_mask_composite:
                             output_images.append(image_mask_composite)
 
@@ -1183,7 +1187,7 @@ def process_images_inner(p: StableDiffusionProcessing, conditioning_group: Optio
                 output_images.insert(0, grid)
                 index_of_first_image = 1
             if opts.grid_save:
-                images.save_image(grid, p.outpath_grids, "grid", p.all_seeds[0], p.all_prompts[0], opts.grid_format, info=text, short_filename=not opts.grid_extended_filename, p=p, grid=True)
+                images.save_image(grid, p.outpath_grids, "grid", p.all_seeds[0], grid_prompt, opts.grid_format, info=text, short_filename=not opts.grid_extended_filename, p=p, grid=True)
 
     if not p.disable_extra_networks and p.extra_network_data:
         extra_networks.deactivate(p, p.extra_network_data)
@@ -1490,8 +1494,12 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             if not isinstance(image, Image.Image):
                 image = sd_samplers.sample_to_image(image, index, approximation=0)
 
-            info = create_infotext(self, self.all_prompts, self.all_seeds, self.all_subseeds, [], iteration=self.iteration, position_in_batch=index)
-            images.save_image(image, self.outpath_samples, "", seeds[index], prompts[index], opts.samples_format, info=info, p=self, suffix="-before-highres-fix")
+            sample_index = self.iteration * self.batch_size + index
+            all_prompts = getattr(self, "_all_prompts_c", self.all_prompts)
+            negatives = getattr(self, "_all_negative_prompts_c", self.all_negative_prompts)
+            info = create_infotext(self, all_prompts, self.all_seeds, self.all_subseeds, index=sample_index, all_negative_prompts=negatives)
+            save_prompt = all_prompts[sample_index] if hasattr(self, "_all_prompts_c") else prompts[index]
+            images.save_image(image, self.outpath_samples, "", seeds[index], save_prompt, opts.samples_format, info=info, p=self, suffix="-before-highres-fix")
 
         img2img_sampler_name = self.hr_sampler_name or self.sampler_name
 
