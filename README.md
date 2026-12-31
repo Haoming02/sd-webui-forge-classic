@@ -22,7 +22,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 
 <br>
 
-## Features [Dec.]
+## Features [Jan.]
 > Most base features of the original [Automatic1111 Webui](https://github.com/AUTOMATIC1111/stable-diffusion-webui) should still function
 
 #### New Features
@@ -141,7 +141,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
     - enable in **Settings/UI Alternatives**
 - [X] Implement DeGrid
     - remove VAE artifacts
-- [X] Implement [Spectrum](https://github.com/hanjq17/Spectrum)
+- [X] Implement [Spectrum](https://github.com/hanjq17/Spectrum), [ForecastCache](https://github.com/Comfy-Org/ComfyUI/pull/18626)
     - speed up inference
 - [X] Implement [Epsilon Scaling](https://github.com/comfyanonymous/ComfyUI/pull/10132)
     - enable in **Settings/Stable Diffusion**
@@ -165,6 +165,10 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 - [X] Add support for `.avif`, `.heif`, and `.jxl` image formats
 - [X] Checkpoint cards now also apply preferred Text Encoder & VAE
 - [X] Automatically determine the optimal row count for `X/Y/Z Plot`
+- [X] Implement **Batched Conditioning**
+    - encode multiple prompts before offloading the text encoder
+    - support `X/Y/Z Plot`, `Prompt Matrix`, `Prompts from File or Textbox`
+    - enable in **Settings/Optimizations**
 - [X] Update **LLLite** Controlnet
     - [SDXL](https://huggingface.co/kohya-ss/controlnet-lllite/tree/main) / [Anima](https://huggingface.co/kohya-ss/Anima-LLLite/tree/main)
     - support `MultiDiffusion`
@@ -376,6 +380,7 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 
 - `--use-ck-attention`: Use the Comfy-Kitchen attention to speed up generation
     - override other attention packages
+- `--ck-anima`: Speed up inference for Anima (change result)
 - `--enable-triton-backend`: Enable the use of Triton backend in `comfy-kitchen` and `gguf`
     - *might* speed up inference
 - `--pynvml`: Use the NVIDIA Management Library to determine the actual amount of free VRAM

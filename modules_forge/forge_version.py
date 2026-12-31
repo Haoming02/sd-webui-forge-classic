@@ -1,2 +1,2 @@
 version = "neo"
-release = "2.34"
+release = "2.35"
