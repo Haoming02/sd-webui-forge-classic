@@ -629,11 +629,11 @@ def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_p
         else:
             pnginfo_data = None
 
-        image.save(filename, format=image_format, quality=opts.jpeg_quality, pnginfo=pnginfo_data)
+        image.save(filename, format=image_format, pnginfo=pnginfo_data)
 
     elif extension.lower() in (".jpg", ".jpeg", ".webp"):
         if image.mode == "RGBA" and extension.lower() in (".jpg", ".jpeg"):
-            image = image.convert("RGB")
+            image = flatten(image, opts.img2img_background_color)
         elif image.mode == "I;16":
             image = image.point(lambda p: p * (255 / 65535)).convert("L")
 
@@ -657,15 +657,10 @@ def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_p
         else:
             exif_bytes = None
 
-        # Only JPEG XL follows the lossless setting. AVIF and HEIF also have a lossless
-        # mode, but they additionally need chroma=444 and RGB matrix
-        # coefficients to be truly lossless, so they are intentionally excluded.
         save_kwargs = {"quality": opts.jpeg_quality, "exif": exif_bytes}
-        if extension.lower() == ".jxl":
-            # pillow-jxl-plugin rejects quality=100; lossless is a separate flag
-            save_kwargs["quality"] = min(opts.jpeg_quality, 99)
-            if opts.webp_lossless:
-                save_kwargs["lossless"] = True
+        if extension.lower() == ".jxl" and (opts.jpeg_quality == 100 or opts.webp_lossless):
+            save_kwargs.update({"quality": 100, "lossless": True})
+
         image.save(filename, format=image_format, **save_kwargs)
     elif extension.lower() == ".gif":
         image.save(filename, format=image_format, comment=geninfo)
