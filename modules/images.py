@@ -297,19 +297,6 @@ def resize_image(resize_mode, im, width, height, upscaler_name=None, force_RGBA=
         return im
 
     if resize_mode == 0:
-        if getattr(opts, "resize_preserve_aspect_ratio_crop", False):
-            # Crop instead of stretch: trim the longer side so the source
-            # matches the target aspect ratio; the picture is never distorted.
-            ratio = width / height
-            src_ratio = im.width / im.height
-            if src_ratio > ratio:
-                crop_w = max(1, int(im.height * ratio))
-                x = (im.width - crop_w) // 2
-                im = im.crop((x, 0, x + crop_w, im.height))
-            elif src_ratio < ratio:
-                crop_h = max(1, int(im.width / ratio))
-                y = (im.height - crop_h) // 2
-                im = im.crop((0, y, im.width, y + crop_h))
         res = resize(im, width, height)
 
     elif resize_mode == 1:

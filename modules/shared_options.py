@@ -152,7 +152,6 @@ options_templates.update(
             "ESRGAN_tile": OptionInfo(256, "Tile Size for Upscalers", gr.Slider, {"minimum": 0, "maximum": 512, "step": 16}).info("0 = no tiling"),
             "ESRGAN_tile_overlap": OptionInfo(16, "Tile Overlap for Upscalers", gr.Slider, {"minimum": 0, "maximum": 64, "step": 4}).info("low values = visible seam"),
             "composite_tiles_on_gpu": OptionInfo(False, "Composite the Tiles on GPU").info("improve performance and resource utilization"),
-            "resize_preserve_aspect_ratio_crop": OptionInfo(False, "Preserve aspect ratio when resizing (crop instead of stretch)").info("when the target size has a different aspect ratio, crop a few pixels from the edges instead of stretching the image; the picture itself is never distorted. For example, Hires Fix at 1.5x from 832x1216 targets 1280x1856, which is 0.8% wider; with this option the image is cropped instead of stretched to fit"),
             "upscaler_for_img2img": OptionInfo("None", "Upscaler for img2img", gr.Dropdown, lambda: {"choices": [x.name for x in shared.sd_upscalers]}).info("for resizing the input image if the image resolution is smaller than the generation resolution"),
             "upscaling_max_images_in_cache": OptionInfo(4, "Number of upscaled images to cache", gr.Slider, {"minimum": 0, "maximum": 8, "step": 1}),
             "set_scale_by_when_changing_upscaler": OptionInfo(True, 'Automatically set the "Scale by" factor based on the name of the selected Upscaler'),
@@ -309,6 +308,7 @@ options_templates.update(
             "hires_insert_index": OptionInfo(True, "When the above option is enabled, automatically select the upscaled image").info("otherwise select the original image"),
             "use_old_hires_fix_width_height": OptionInfo(False, "For Hires. Fix, use Width/Height sliders to set the final resolution").info("disable <b>Upscale by</b> / <b>Resize to</b>"),
             "hires_fix_use_firstpass_conds": OptionInfo(False, "For Hires. Fix, calculate conds of Hires. pass using Extra Networks of the normal pass").info("<b>i.e.</b> do not reload LoRA for the Hires. pass"),
+            "hires_fix_resize_mode": OptionInfo("Just Resize", "Hires. Fix Resize Mode", gr.Radio, {"choices": ("Just Resize", "Crop and Resize")}).info("for when hires pass dimension is different from txt2img pass dimension").info('latent resize always uses "Just Resize"').needs_reload_ui(),
         },
     )
 )
