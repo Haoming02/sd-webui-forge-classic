@@ -5,7 +5,6 @@ import os
 import sys
 import warnings
 from contextlib import ExitStack
-from functools import reduce
 
 import gradio as gr
 import gradio.utils
@@ -150,15 +149,17 @@ def update_token_counter(text, steps, styles, *, is_positive=True):
         prompt_schedules = [[[steps, text]]]
 
     try:
-        get_prompt_lengths_on_ui = sd_models.model_data.sd_model.get_prompt_lengths_on_ui
+        model = sd_models.model_data.sd_model
+        get_prompt_lengths_on_ui = model.get_prompt_lengths_on_ui
         assert get_prompt_lengths_on_ui is not None
     except Exception:
-        return f"<span class='gr-box gr-text-input'>?/?</span>"
-    else:
+        return "<span class='gr-box gr-text-input'>?/?</span>"
+
+    prompts = [prompt for schedule in prompt_schedules for _, prompt in schedule]
+    if isinstance(model, sd_models.FakeInitialModel) or not model.is_webui_legacy_model():
         from backend.text_processing.parsing import strip_emphasis
 
-    flat_prompts = reduce(lambda list1, list2: list1 + list2, prompt_schedules)
-    prompts = [strip_emphasis(prompt_text) for _, prompt_text in flat_prompts]
+        prompts = [strip_emphasis(prompt) for prompt in prompts]
     token_count, max_length = max([get_prompt_lengths_on_ui(prompt) for prompt in prompts], key=lambda args: args[0])
     return f"<span class='gr-box gr-text-input'>{token_count}/{max_length}</span>"
 
