@@ -146,11 +146,12 @@ class ClipEngine:
             chunks.append(chunk)
             chunk = PromptChunk()
 
-        for tokens, (text, weight) in zip(tokenized, parsed):
-            if text == "BREAK" and weight == -1:
+        for tokens, part in zip(tokenized, parsed):
+            if part is parsing.BREAK:
                 next_chunk()
                 continue
 
+            _, weight = part
             position = 0
             while position < len(tokens):
                 token = tokens[position]
