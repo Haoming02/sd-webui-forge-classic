@@ -32,7 +32,8 @@ def parse_prompt_attention(text: str, emphasis: str = None) -> list[tuple[str, f
 
     def multiply_range(start_position, multiplier):
         for p in range(start_position, len(res)):
-            res[p][1] *= multiplier
+            if res[p] != ["BREAK", -1]:
+                res[p][1] *= multiplier
 
     if emphasis == "None":
         # interpret literally
@@ -72,7 +73,7 @@ def parse_prompt_attention(text: str, emphasis: str = None) -> list[tuple[str, f
 
         i = 0
         while i + 1 < len(res):
-            if res[i][1] == res[i + 1][1]:
+            if res[i][1] == res[i + 1][1] and ["BREAK", -1] not in res[i : i + 2]:
                 res[i][0] += res[i + 1][0]
                 res.pop(i + 1)
             else:
